@@ -166,6 +166,26 @@ render(size=(96,64), spp=4, frames=4, fps=12)
             sky = tmp / "sky.pipe"
             sky.write_text('world(color=(0.2,0.3,0.6))\nrender(ground=false)\n')
             compare(sky, "93x55", 257)
+            # The panel is inside the glass. A second interface would cancel the eta² factor.
+            inside = tmp / "inside.pipe"
+            inside.write_text("""
+glass = box(6,6,2) | mat(color=(1,1,1), transmission=1, roughness=0, ior=1.5)
+panel = box(5,5,0.1) | mat(emissive=(1,1,1), emission=0.5)
+world(color=(0,0,0))
+camera((0,0,4),(0,0,0),fov=12)
+render(ground=false,denoise=false,bounces=1,bloom=0,seed=41)
+""")
+            compare(inside, "48x32", 4)
+            # A narrow strip behind the glass makes refraction by the bumped normal visible.
+            ripple = tmp / "ripple.pipe"
+            ripple.write_text("""
+glass = box(6,6,2) | mat(color=(1,1,1), transmission=1, roughness=0, ior=1.5, shader="ripple", bump=8, scale=3, color2=(1,1,1))
+strip = box(0.6,4,0.1,at=(0,0,-2)) | mat(emissive=(1,1,1), emission=0.5)
+world(color=(0,0,0))
+camera((0,0,4),(0,0,0),fov=22)
+render(ground=false,denoise=false,bounces=2,bloom=0,seed=41)
+""")
+            compare(ripple, "48x32", 16)
             compare(Path("examples/camera_lens.pipe"), "4121x31", 4)
             report = json.loads(Path("bench/results/blender.json").read_text())
             tasks = report["tasks"]

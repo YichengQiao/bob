@@ -212,10 +212,8 @@ BOB_DEV Mat eval_material(const RawMat& m, F3 pw, F3& n,
             if (bump > 0.0f) {
                 F3 f = unit(F3(d.x, d.y + 1e-9f, 0.0f));
                 F3 side = F3(-f.y, f.x, 0.0f);
-                F3 g = F3(mat_fbm(F3(dot(q, f), dot(q, side) * 0.25f, q.z), 4).x,
-                          mat_fbm(F3(dot(q, f), dot(q, side) * 0.25f, q.z), 4).y,
-                          0.0f);
-                grad = f * g.x + side * (g.y * 0.25f);
+                F4 noise = mat_fbm(F3(dot(q, f), dot(q, side) * 0.25f, q.z), 4);
+                grad = (f * noise.x + side * (noise.y * 0.25f)) * fabsf(n.z);
             }
         } else if (kind == SH_BRICK) {
             F4 noise = mat_fbm(q * 3.0f, 3);
@@ -249,14 +247,7 @@ BOB_DEV Mat eval_material(const RawMat& m, F3 pw, F3& n,
             float e = 0.025f / safeScale;
             F3 g(0.0f);
             if (kind == SH_NOISE || kind == SH_ALPINE || kind == SH_RIPPLE) {
-                if (kind == SH_RIPPLE) {
-                    F3 f = unit(F3(d.x, d.y + 1e-9f, 0.0f));
-                    F3 side = F3(-f.y, f.x, 0.0f);
-                    F4 nn = mat_fbm(F3(dot(q, f), dot(q, side) * 0.25f, q.z), 4);
-                    g = f * nn.x + side * (nn.y * 0.25f);
-                } else {
-                    g = grad * scale;
-                }
+                g = grad * scale;
             } else {
                 // Mortar edges use finite differences over the analytic stone gradient.
                 float gg[3];

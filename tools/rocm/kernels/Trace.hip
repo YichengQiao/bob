@@ -230,10 +230,10 @@ __device__ __attribute__((noinline)) F3 trace_path(const Scene& sc, F3 o, F3 d,
             seg = 0.0f;
             F3 wo = -d;
             if (m.transmission > 0.0f && rng.f() < m.transmission * (1.0f - m.metallic)) {
-                F3 h = s.n;
+                F3 h = n;
                 if (m.rough > 0.03f) {
                     F2 u = rng.pair();
-                    h = ggx_sample_h(s.n, m.rough * m.rough, u.x, u.y);
+                    h = ggx_sample_h(n, m.rough * m.rough, u.x, u.y);
                 }
                 float eta = s.front ? m.ior : 1.0f / m.ior;
                 float ci = dot(wo, h);
@@ -262,6 +262,7 @@ __device__ __attribute__((noinline)) F3 trace_path(const Scene& sc, F3 o, F3 d,
                     d = reflected;
                 } else {
                     if (dot(transmitted, s.ng) >= 0.0f) break;
+                    beta *= 1.0f / (eta * eta);
                     extinction = F3(0.0f);
                     if (s.front) {
                         if (raw.finish.w > 0.0f) extinction = -vlog(vmax(xyz(raw.color), 1e-4f)) / raw.finish.w;
