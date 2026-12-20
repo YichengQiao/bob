@@ -1294,6 +1294,52 @@ fn ring_shape(r: &Vec<V3>) -> (V3, bool) {
     (n, true)
 }
 
+/// Extrude the annulus without a 3D boolean. The tooth centered on +x
+/// and bore vertex 0 see each other along the positive x axis. Walk
+/// that bridge in both directions to ear-clip the cap as a single ring.
+/// Both visits use the same mesh indices, so the bridge leaves no wall.
+#[inline(never)]
+pub fn gear_with_bore(profile: &Vec<(Real, Real)>, bore: &Vec<(Real, Real)>, h: Real) -> Option<Mesh> {
+    let mut m = Mesh::new();
+    let mut ring = Vec::new();
+    let mut ids = Vec::new();
+    for inner in [false, true] {
+        let path = if inner { bore } else { profile };
+        let n = path.len();
+        if n < 3 { return None; }
+        let mut start = 0;
+        if !inner {
+            let mut j = 1;
+            while j < n {
+                if path[j].0 > path.at(start).0 { start = j; }
+                j += 1;
+            }
+        }
+        let first = m.verts.len().u32();
+        let mut i = 0;
+        while i < n {
+            let k = if inner { n.minus(i) % n } else { start.plus(i) % n };
+            let p = *path.at(k);
+            let a = m.add_vert(v3(p.0, p.1, -h * 0.5));
+            m.add_vert(v3(p.0, p.1, h * 0.5));
+            let b = if i.plus(1) == n { first } else { a.plus(2) };
+            m.quad(a, b, b.plus(1), a.plus(1));
+            ring.push(p);
+            ids.push(a);
+            i += 1;
+        }
+        ring.push(*path.at(start));
+        ids.push(first);
+    }
+    for tri in ear_clip(&ring)? {
+        let at = |i: usize| *ids.at(*tri.at(i));
+        let (a, b, c) = (at(0), at(1), at(2));
+        m.tri(c, b, a);
+        m.tri(a.plus(1), b.plus(1), c.plus(1));
+    }
+    Some(m)
+}
+
 /// Ear clipping of a simple ring; triangles as ring indices.
 #[inline(never)]
 fn ear_clip(ring2: &Vec<(Real, Real)>) -> Option<Vec<Vec<usize>>> {

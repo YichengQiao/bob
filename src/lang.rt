@@ -3708,8 +3708,16 @@ fn gear_prim(a: &Args) -> Result<Mesh, String> {
         if bore >= rf * half_pitch.cos() && bore_touches_outline(&pts, &hole, rf) {
             return Err(st("gear: bore touches or crosses the tooth-root outline; reduce bore radius"));
         }
+        // The cut can lose a thin web between the root and the bore.
+        // Rebuild only if the boolean failed to leave one closed ring.
         let g = extrude2d(&pts, -h * 0.5, h * 0.5);
-        return Ok(boolean(&g, &extrude2d(&hole, -h, h), Op::Subtract));
+        let cut = boolean(&g, &extrude2d(&hole, -h, h), Op::Subtract);
+        let r = report(&cut);
+        if r.watertight && r.shells == 1 && r.genus == 1 { return Ok(cut); }
+        match gear_with_bore(&pts, &hole, h) {
+            Some(m) => return Ok(m),
+            None => return Err(st("gear: could not triangulate the bored gear")),
+        }
     }
     Ok(extrude2d(&pts, -h * 0.5, h * 0.5))
 }
