@@ -384,6 +384,11 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> Mesh {
         o.look_of(m);
         return o;
     }
+    if sel == "sharp" {
+        if let Some(out) = crate::quad_bevel::bevel(m, w, segs) {
+            return out;
+        }
+    }
     let segs = if segs < 1 { 1 } else { segs };
     let tris = tri_list(m);
     let n = es.len();

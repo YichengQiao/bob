@@ -1,0 +1,301 @@
+// Bevel closed quad meshes directly along their creases. A corner is
+// numbered 4 * face + side; its directed edge leaves that corner.
+use crate::at::{At, AtMut};
+use crate::conv::{Strict, ToF64};
+use crate::math::*;
+use crate::mesh::*;
+
+fn next(c: usize) -> usize {
+    if c % 4 == 3 { c.minus(3) } else { c.plus(1) }
+}
+
+fn prev(c: usize) -> usize {
+    if c % 4 == 0 { c.plus(3) } else { c.minus(1) }
+}
+
+/// Inward offset for the sector of faces between two sharp edges.
+/// At a fold the new vertex must slide along the intersection of the
+/// two face planes. For nearly parallel planes use the mean tangent plane.
+#[inline(never)]
+fn setback(a: V3, b: V3, left: V3, right: V3, folded: bool, mean: V3) -> Option<V3> {
+    let (d, span) = if folded && left.cross(right).len() > rl(1e-8) {
+        let mut dir = left.cross(right).norm();
+        if dir.dot(a.cross(left).norm().add(right.cross(b).norm())) < rl(0.0) {
+            dir = dir.neg();
+        }
+        (dir, dir.cross(a).len() + dir.cross(b).len())
+    } else {
+        let n = mean.norm();
+        let sum = a.cross(n).norm().add(n.cross(b).norm());
+        (sum.norm(), sum.len())
+    };
+    if span < rl(1e-9) {
+        return None;
+    }
+    Some(d.mul(if !folded && span < rl(0.55) { rl(1.0) } else { fmin(rl(2.5), 2.0 / span) }))
+}
+
+/// Build one point per sector, shared across smooth edges. An arc across
+/// each crease connects two consecutive sectors. A two-crease vertex
+/// has just one arc, traversed in opposite directions by the two strips.
+#[inline(never)]
+fn net(m: &Mesh, segs: usize, curvature: Real, w: Real) -> Option<(Mesh, Vec<V3>)> {
+    let mut fan: Vec<Vec<usize>> = vec![Vec::new(); m.verts.len()];
+    let mut vs = Vec::new();
+    let mut normals = Vec::new();
+    for f in &m.faces {
+        normals.push(m.face_normal(f));
+        for v in f {
+            fan.at_mut(*v as usize).push(vs.len());
+            vs.push(*v);
+        }
+    }
+    let mut twin = Vec::new();
+    let mut sharp = Vec::new();
+    let mut c = 0;
+    while c < vs.len() {
+        let v = vs[c];
+        let end = *vs.at(next(c));
+        // A miter moves a corner by up to 2.5 widths. Leave enough
+        // room along every edge for a miter at either end.
+        if m.verts.at(v as usize).sub(*m.verts.at(end as usize)).len() < w * (5.0 - 1e-8) {
+            return None;
+        }
+        let adj = fan.at(end as usize);
+        if adj.len() < 3 || adj.len() > 4 {
+            return None;
+        }
+        let t = *adj.iter().find(|j| (*vs.at(next(**j))) == v)?;
+        twin.push(t);
+        sharp.push(normals.at(c / 4).dot(*normals.at(t / 4)) < deg(rl(35.0)).cos() - 1e-9);
+        c += 1;
+    }
+    let mut out = Mesh::new();
+    out.faces = m.faces.clone();
+    let mut delta = Vec::new();
+    let mut arcs = lists(vs.len());
+    let vertex = |i: usize| *m.verts.at((*vs.at(i)) as usize);
+    for adj in &fan {
+        let first = match adj.iter().find(|c| *sharp.at(prev(**c))) {
+            Some(c) => *c,
+            None => {
+                if !adj.is_empty() {
+                    let id = out.add_vert(vertex(adj[0]));
+                    delta.push(V3::zero());
+                    for c in adj {
+                        *out.faces.at_mut(*c / 4).at_mut(*c % 4) = id;
+                    }
+                }
+                continue;
+            }
+        };
+        let p = vertex(first);
+        let mut ring = Vec::new();
+        let mut ends = Vec::new();
+        let mut start = first;
+        let mut seen = 0;
+        loop {
+            let id = out.add_vert(p);
+            let mut c = start;
+            let mut mean = V3::zero();
+            let mut folded = false;
+            loop {
+                if seen >= adj.len() { return None; }
+                seen = seen.plus(1);
+                mean = mean.add(*normals.at(c / 4));
+                folded = folded || normals.at(start / 4).dot(*normals.at(c / 4)) < rl(0.995);
+                *out.faces.at_mut(c / 4).at_mut(c % 4) = id;
+                if *sharp.at(c) { break; }
+                c = next(*twin.at(c));
+            }
+            let a = vertex(prev(start)).sub(p).norm();
+            let b = vertex(next(c)).sub(p).norm();
+            let offset = setback(a, b, *normals.at(start / 4), *normals.at(c / 4), folded, mean)?;
+            // Keep the two ends of each incident edge at least 10% apart.
+            let mut scale = rl(1.0);
+            for j in adj {
+                let edge = vertex(next(*j)).sub(p);
+                let advance = offset.dot(edge) * w;
+                if advance > rl(0.0) {
+                    scale = fmin(scale, 0.45 * edge.dot(edge) / advance);
+                }
+            }
+            delta.push(offset.mul(scale));
+            ring.push(id);
+            ends.push(c);
+            start = next(*twin.at(c));
+            if start == first { break; }
+        }
+        if seen != adj.len() || ring.len() < 2 { return None; }
+        let mut cap = Vec::new();
+        let mut j = 0;
+        while j < ring.len() {
+            let u = ring[j];
+            let v = *ring.at(j.plus(1) % ring.len());
+            let a = *delta.at(u as usize);
+            let b = *delta.at(v as usize);
+            let weight = curvature * ((1.0 - clamp(a.norm().dot(b.norm()), rl(-1.0), rl(1.0))) * 0.5).sqrt();
+            let mut path = vec![u];
+            cap.push(u);
+            if segs == 2 {
+                // Midpoint of the rational quadratic whose control point
+                // is the original corner.
+                delta.push(a.add(b).mul(0.5 / (1.0 + weight)));
+                let id = out.add_vert(p);
+                cap.push(id);
+                path.push(id);
+            }
+            path.push(v);
+            *arcs.at_mut(*ends.at(j)) = path;
+            if ring.len() == 2 {
+                let mut reverse = arcs.at(*ends.at(0)).clone();
+                reverse.reverse();
+                *arcs.at_mut(*ends.at(1)) = reverse;
+                break;
+            }
+            j += 1;
+        }
+        if ring.len() > 2 {
+            cap.reverse();
+            if segs == 1 {
+                out.faces.push(cap);
+            } else {
+                let center = out.add_vert(p);
+                let mut sum = V3::zero();
+                let mut j = 0;
+                while j < cap.len() {
+                    sum = sum.add(*delta.at(cap[j] as usize));
+                    out.tri(cap[j], *cap.at(j.plus(1) % cap.len()), center);
+                    j += 1;
+                }
+                delta.push(sum.mul(rl(1.0) / cap.len().f64()));
+            }
+        }
+    }
+    let mut c = 0;
+    while c < twin.len() {
+        let t = twin[c];
+        if c < t && *sharp.at(c) {
+            let (a, b) = (arcs.at(c), arcs.at(t));
+            let mut j = 0;
+            while j < segs {
+                out.quad(*b.at(segs - j), *a.at(j), *a.at(j.plus(1)), *b.at(segs.minus(j).minus(1)));
+                j += 1;
+            }
+        }
+        c += 1;
+    }
+    Some((out, delta))
+}
+
+/// At distance x the signed area projected on n is a*x*x + b*x + c.
+/// Stop short of the first positive root, even if the triangle would
+/// flip a second time before the requested width.
+#[inline(never)]
+fn triangle_limit(p: V3, q: V3, u: V3, v: V3, n: V3, w: Real) -> Option<Real> {
+    let c = p.cross(q).dot(n);
+    if c <= rl(0.0) { return None; }
+    let b = p.cross(v).add(u.cross(q)).dot(n);
+    let a = u.cross(v).dot(n);
+    let disc = b*b - 4.0*a*c;
+    if disc < rl(0.0) { return Some(w); }
+    let root = if b > rl(0.0) && a < rl(0.0) {
+        (b + disc.sqrt()) / (-2.0 * a)
+    } else {
+        let d = disc.sqrt() - b;
+        if d <= rl(0.0) { return Some(w); }
+        2.0 * c / d
+    };
+    Some(fmin(w, root * 0.95))
+}
+
+/// Both triangles of a quad have to stay oriented. Use the shorter
+/// diagonal unless it falls outside a concave face.
+#[inline(never)]
+fn limit_width(m: &Mesh, base: &Mesh, delta: &Vec<V3>, w: Real) -> Option<Real> {
+    let mut limit = w;
+    let mut i = 0;
+    while i < m.faces.len() {
+        let f = base.faces.at(i);
+        let n = m.face_normal(&m.faces[i]);
+        let id = |j: usize| *f.at(j % 4) as usize;
+        let p = |j: usize| *base.verts.at(id(j));
+        let d = |j: usize| *delta.at(id(j));
+        let side = |j: usize| {
+            let (k, l) = (j.plus(1), j.plus(2));
+            triangle_limit(p(k).sub(p(j)), p(l).sub(p(j)), d(k).sub(d(j)), d(l).sub(d(j)), n, limit)
+        };
+        let mut split = if p(0).sub(p(2)).len() <= p(1).sub(p(3)).len() { 0usize } else { 1usize };
+        if side(split).is_none() || side(split.plus(2)).is_none() {
+            split = 1usize.minus(split);
+        }
+        limit = fmin(side(split)?, side(split.plus(2))?);
+        i += 1;
+    }
+    Some(limit)
+}
+
+#[inline(never)]
+pub fn bevel(m: &Mesh, w: Real, segs: usize) -> Option<Mesh> {
+    if w <= rl(0.0) || !w.is_finite() || segs == 0 || segs > 2 || m.faces.iter().any(|f| f.len() != 4)
+        || !m.faces.iter().any(|f| warped_quad(m, f) != 0) {
+        return None;
+    }
+    // thicken emits each pair of opposite vertices in succession.
+    let mut j = 0usize;
+    if m.verts.len() < 2 || m.verts.len() % 2 != 0 { return None; }
+    let t = m.verts[1].sub(m.verts[0]).len();
+    while j < m.verts.len() {
+        if (m.verts[j].sub(*m.verts.at(j.plus(1))).len() - t).abs() > t * 1e-7 {
+            return None;
+        }
+        j = j.plus(2);
+    }
+    // Each skin quad has an oppositely wound partner on the other skin.
+    // A side wall joins two pairs of vertices. Equal edge lengths alone
+    // would also accept e.g. some tori.
+    let mut skin = false;
+    let mut i = 0;
+    while i < m.faces.len() {
+        let f = &m.faces[i];
+        if f.iter().all(|v| *v % 2 == 0) {
+            if i.plus(1) >= m.faces.len() { return None; }
+            let g = m.faces.at(i.plus(1));
+            let start = g.iter().position(|v| *v == (*f.at(0) ^ 1))?;
+            let mut k = 0;
+            while k < 4 {
+                if *g.at(start.plus(4).minus(k) % 4) != (*f.at(k) ^ 1) { return None; }
+                k += 1;
+            }
+            skin = true;
+            i = i.plus(2);
+        } else {
+            if !f.iter().all(|v| f.iter().any(|u| *u == (*v ^ 1))) { return None; }
+            i += 1;
+        }
+    }
+    if !skin { return None; }
+    let original = report(m);
+    if !original.watertight || original.shells != 1 { return None; }
+    // Keep the requested width when a flatter arc avoids a crossing.
+    for curvature in [rl(1.0), rl(0.5), rl(0.25), rl(0.125), rl(0.0625)] {
+        let (base, delta) = net(m, segs, curvature, w)?;
+        if base.faces.len() == m.faces.len() { return None; }
+        let width = limit_width(m, &base, &delta, w)?;
+        let mut out = base;
+        let mut i = 0;
+        while i < out.verts.len() {
+            out.verts[i] = out.verts[i].add(delta.at(i).mul(width));
+            i += 1;
+        }
+        let r = report(&out);
+        if r.volume.is_finite() && r.volume > rl(0.0) && r.watertight
+            && r.genus == original.genus && r.shells == original.shells
+            && !crate::csg::pierced(&out) {
+            out.look_of(m);
+            return Some(out);
+        }
+        if segs == 1 { break; }
+    }
+    None
+}

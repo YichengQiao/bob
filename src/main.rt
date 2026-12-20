@@ -35,6 +35,7 @@ mod lang;
 mod math;
 mod mesh;
 mod ops;
+mod quad_bevel;
 mod real;
 mod render;
 mod text;

@@ -1,0 +1,8 @@
+# handmade case: bevel_bent_sheet; a warped sheet from #31. Keep the
+# crease strips connected where three or four sharp edges meet.
+# check: all *
+_grid = [[(x/12, y/12, 0.1*sin(x*20+y*10)) for x in range(13)] for y in range(13)]
+_panel = sheet(_grid, t=0.05)
+p = _panel | bevel(sharp, 0.01, segs=2)
+p_t = _panel | move(2,3,4) | bevel(sharp, 0.01, segs=2)
+q = _panel | rot(27,41,13) | bevel(sharp, 0.01)
