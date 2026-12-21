@@ -79,6 +79,34 @@ p4 = box(1,1,1, at=(6,0,0)) | mat("aluminum")
         roots = [doc["nodes"][i] for i in doc["scenes"][doc["scene"]]["nodes"]]
         self.assertIn("g", [n["name"] for n in roots])
 
+    def test_group_before_matching_parts(self):
+        doc = self.export("""
+anchor = box(1) | mat("aluminum")
+a = box(1, at=(3,0,0)) | mat("steel")
+b = box(1, at=(6,0,0)) | mat("steel")
+group("rig", ["anchor"], pivot=(1,0,0))
+""", "--scene", "--merge-materials")
+        anchor, a, rig = doc["nodes"]
+        self.assertEqual(rig["children"], [0])
+        self.assertNotIn("extras", anchor)
+        self.assertEqual(a["extras"]["bob_parts"], ["a", "b"])
+        self.assertEqual(doc["accessors"][2]["count"], 36)
+        self.assertEqual(doc["accessors"][5]["count"], 72)
+
+    def test_instances_before_matching_parts(self):
+        doc = self.export("""
+_pin = box(1) | mat("aluminum")
+inst(_pin, at=[(0,0,0),(1,0,0)])
+a = box(1, at=(3,0,0)) | mat("steel")
+b = box(1, at=(6,0,0)) | mat("steel")
+""", "--scene", "--merge-materials")
+        first, second, a = doc["nodes"]
+        self.assertEqual(first["mesh"], second["mesh"])
+        self.assertNotIn("extras", first)
+        self.assertEqual(a["extras"]["bob_parts"], ["a", "b"])
+        self.assertEqual(doc["accessors"][0]["max"], [0.5, 0.5, 0.5])
+        self.assertEqual(doc["accessors"][5]["count"], 72)
+
     def test_last_part_only_export_is_unchanged(self):
         doc = self.export(THREE_STEEL, "--merge-materials")
         self.assertEqual(len(doc["meshes"]), 1)

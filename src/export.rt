@@ -518,6 +518,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
                 uorig[k].push(st(name));
             }
         } else {
+            // Keep keys aligned with output units. A real key always starts with "m".
+            if merge_materials { ukeys.push(String::new()); }
             unames.push(st(name));
             umeshes.push(vec![*part]);
             uorig.push(vec![st(name)]);
