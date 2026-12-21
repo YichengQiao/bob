@@ -490,7 +490,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
     let tags = scene.map_or(&none, |s| &s.tags);
     let mut grouped: Vec<(&str, usize)> = Vec::new();
     // Units to export: parts that share a material become one unit when asked.
-    // Grouped and instanced parts stay on their own nodes.
+    // Keep BLEND nodes separate so a viewer can sort them back to front.
     let mut unames: Vec<String> = Vec::new();
     let mut umeshes: Vec<Vec<&Mesh>> = Vec::new();
     let mut uorig: Vec<Vec<String>> = Vec::new();
@@ -498,7 +498,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
     let mut ukeys: Vec<String> = Vec::new();
     let mut src_i = 0usize;
     for (name, part) in parts {
-        let plain = merge_materials && group_of(tags, name).is_empty()
+        let plain = merge_materials && normalized_factor(part.mat.alpha) >= rl(1.0)
+            && group_of(tags, name).is_empty()
             && groups.and_then(|gs| gs.placements.at(src_i).as_ref()).is_none();
         if plain {
             let mut tmp_ext: Vec<&str> = Vec::new();

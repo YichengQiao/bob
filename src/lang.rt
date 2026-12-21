@@ -3897,8 +3897,8 @@ bob eval [options] [--out-dir DIR] [--ext glb|stl|obj|png]... [--variant "a=1;b=
  --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
  --no-strict builds a self-crossing extrude2d/revolve outline with a warning instead of an error
  --set w=2 (or "w=2;top=\"steel\""): the value, any expression, replaces the script's first top-level w = ...; an unknown name is an error
- --merge-materials: GLB output merges exported parts that share one material value (use with --scene) into one mesh and
-  primitive per material; grouped and instanced parts stay separate, and the merged node keeps the first part's name with
+ --merge-materials: with --scene, merge plain GLB parts with the same material into one mesh and primitive.
+  Grouped, instanced and alpha-blended parts stay separate. A merged node keeps the first part's name and lists
   all part names in extras.bob_parts
  Batch: several scripts, --out-dir, --ext or --variant run each script (and each variant: the --variant sets on top of --set) in one process,
   writing DIR/<stem>.<ext> (DIR/<stem>_<k>.<ext> for variant k; DIR must exist; --ext defaults to glb) and one --json line each with

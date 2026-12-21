@@ -107,6 +107,19 @@ b = box(1, at=(6,0,0)) | mat("steel")
         self.assertEqual(doc["accessors"][0]["max"], [0.5, 0.5, 0.5])
         self.assertEqual(doc["accessors"][5]["count"], 72)
 
+    def test_blended_parts_share_material_but_sort_separately(self):
+        doc = self.export("""
+rear = box(1,0.05,1,at=(0,1,0)) | mat(color=(1,0,0),alpha=0.5)
+middle = box(1,0.05,1,at=(0,0,0)) | mat(color=(0,0,1),alpha=0.5)
+front = box(1,0.05,1,at=(0,-0.5,0)) | mat(color=(1,0,0),alpha=0.5)
+a = box(1,at=(3,0,0)) | mat("steel")
+b = box(1,at=(6,0,0)) | mat("steel")
+""", "--scene", "--merge-materials")
+        self.assertEqual([n["name"] for n in doc["nodes"]], ["rear", "middle", "front", "a"])
+        self.assertEqual(doc["nodes"][3]["extras"]["bob_parts"], ["a", "b"])
+        self.assertEqual([m["primitives"][0]["material"] for m in doc["meshes"]], [0, 1, 0, 2])
+        self.assertEqual(doc["materials"][0]["alphaMode"], "BLEND")
+
     def test_last_part_only_export_is_unchanged(self):
         doc = self.export(THREE_STEEL, "--merge-materials")
         self.assertEqual(len(doc["meshes"]), 1)
