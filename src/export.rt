@@ -515,8 +515,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
                 uorig.push(vec![st(name)]);
                 usrc.push(src_i);
             } else {
-                umeshes[k].push(*part);
-                uorig[k].push(st(name));
+                umeshes.at_mut(k).push(*part);
+                uorig.at_mut(k).push(st(name));
             }
         } else {
             // Keep keys aligned with output units. A real key always starts with "m".
@@ -531,14 +531,14 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
     let mut ui = 0usize;
     while ui < unames.len() {
         let name = unames[ui].as_str();
-        let ms: &Vec<&Mesh> = &umeshes[ui];
+        let ms: &Vec<&Mesh> = umeshes.at(ui);
         let g = group_of(tags, name);
         let mut pv = origin(tags, g);
         put!(nodes, Sep);
         put!(nodes, "{\"name\":", Quoted(name, false));
-        if uorig[ui].len() > 1 {
+        if uorig.at(ui).len() > 1 {
             put!(nodes, ",\"extras\":{\"bob_parts\":[");
-            for (j, on) in uorig[ui].iter().enumerate() {
+            for (j, on) in uorig.at(ui).iter().enumerate() {
                 put!(nodes, if j > 0 { "," } else { "" }, Quoted(on, false));
             }
             put!(nodes, "]}");
@@ -549,9 +549,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
         } else {
             grouped.push((g, pi));
         }
-        let mut m: &Mesh = ms[0];
+        let mut m: &Mesh = *ms.at(0);
         let mut grp = None;
-        if let Some(copy) = groups.and_then(|gs| gs.placements.at(usrc[ui]).as_ref()) {
+        if let Some(copy) = groups.and_then(|gs| gs.placements.at(*usrc.at(ui)).as_ref()) {
             // glTF matrices are column-major. Convert both the input and the
             // output basis from Bob's Z-up to (x, z, -y). The offset is from
             // the group's origin; the shared mesh itself is not moved.
@@ -573,7 +573,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, merge_materials: b
         }
         let sh = if ms.len() > 1 {
             let mut cm = Mesh::new();
-            cm.look_of(ms[0]);
+            cm.look_of(*ms.at(0));
             for x in ms.iter() {
                 cm.append(x);
             }
