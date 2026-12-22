@@ -7,6 +7,7 @@
 #define noinline always_inline
 #endif
 
+#define BOB_GPU
 #define BOB_ENTER_FIRST  // include/metal_raytracing has it, Metal has not
 
 namespace {  // so that nothing is kept but the entries below
@@ -31,7 +32,7 @@ FN bool path_shade(const thread Scene &sc, thread Path &path, thread Hit &s, thr
 #include "../metal/shaders/Lights.metal"
 #include "../metal/shaders/Intersect.metal"
 #include "../metal/shaders/Trace.metal"
-#include "../metal/shaders/Denoise.metal"
+#include "output.h"
 #include "../metal/shaders/Finish.metal"
 #ifdef BOB_AIR
 #include "fall.h"
@@ -148,8 +149,8 @@ ENTRY(bob_paint) EACH_ROW(denoise_paint(j.cfg, j.outputs, j.a, j.b, j.knobs.x, p
 ENTRY(bob_filter) EACH_ROW(denoise_atrous(j.cfg, j.outputs, j.a, j.b, j.c, j.knobs.x, j.knobs.y, p))
 ENTRY(bob_resolve) EACH_ROW(resolve_color(j.cfg, j.settings, j.outputs, j.a, p))
 ENTRY(bob_bloom_start) EACH_ROW(bloom_start(j.cfg, j.settings, j.a, j.b, p))
-ENTRY(bob_bloom_pass) EACH_ROW(bloom_pass(j.cfg, j.settings, j.a, j.b, j.c, j.knobs.x, p))
-ENTRY(bob_finish) EACH_ROW(finish_image(j.cfg, j.settings, j.a, (uchar4 *)j.out, p))
+ENTRY(bob_bloom_pass) EACH_ROW(bloom_pass(j.cfg, j.settings, j.a, j.b, j.knobs.x, p))
+ENTRY(bob_finish) EACH_ROW(finish_image(j.cfg, j.settings, j.a, (packed_uchar3 *)j.out, p))
 
 #if defined(__CUDA__) || defined(__HIP__)
 #pragma clang force_cuda_host_device end
