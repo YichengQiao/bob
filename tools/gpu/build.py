@@ -5,7 +5,7 @@
     python3 tools/gpu/build.py windows     target/bob-gpu.exe; `linux windows` makes both
     python3 tools/gpu/build.py --standin   and libstandin.so or standin.dll, for the checks without a card
 
-Needs Linux with rustc, clang and lld (18 or later) and patch; no card, no CUDA, no ROCm. For Windows also
+Needs Linux with rustc, clang and lld (18 or later); no card, no CUDA, no ROCm. For Windows also
 `rustup target add x86_64-pc-windows-gnu`. Set CLANG to name another clang, BOB_AMD_ARCH to build for fewer
 kinds of AMD card: names that are first in a line of AMD below.
 """
@@ -115,12 +115,10 @@ def edit(path, *changes):
 
 
 def prepare(work, windows):
-    """The Rust sources: Bob's modules, translated and patched as for Metal, then a few words for GPUs."""
+    """The Rust sources: Bob's modules, translated as for Metal, then a few words for GPUs."""
     sys.path.insert(0, str(METAL))
     from compat import translate
-    translate(work)
-    for patch in ("dispatch.patch", "frames.patch"):
-        subprocess.run(["patch", "-p0", "-f", "-F0", "-s", "-i", METAL / patch], cwd=work, check=True)
+    translate(work, backend="gpu")
     for d in ("render", "cli"):
         (work / d).mkdir()
     shutil.copy(METAL / "lanes.rs", work / "render")
@@ -144,10 +142,10 @@ def prepare(work, windows):
     edit(work / "render.rs",
          ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),
          ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
-         ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0;",
+         ("    let metal = metal && last && moment == 0;",
           "    let metal = metal && select::can(parts, moment, last);"),
-         ("    if metal {\n        return gpu::render(",
-          "    if metal {\n        if sc.air.much > rl(0.0) {\n"
+         ("        return gpu::render(",
+          "        if sc.air.much > rl(0.0) {\n"
           "            let open = if rs.shutter > rl(0.0) { rs.shutter } else { rl(if sc.air.rain { 0.5 } else { 0.25 }) } / sc.air.fps;\n"
           "            let n = (sc.air.much * if sc.air.rain { 200.0 } else { 600.0 }).to_usize().min(100000);\n"
           "            let (ctx_ref, cam_ref) = (&ctx, &cam);\n"
@@ -177,11 +175,7 @@ def prepare(work, windows):
          ("render and eval accept --gpu (default) or --cpu",
           "render and eval accept --gpu (the default when there is a card), --device N or --cpu"),
          ('            say(&format!("metal  {} (ray tracing)\\n", render::device()?));', "            say(&render::devices());"),
-         ('        _ if is(&args[1], "devices") => {', '        _ if is(&args[1], "check") => crate::check::run(&args[2..], VERSION, PROJECT_URL),\n        _ if is(&args[1], "devices") => {'),
-         ('    if o.metal && sc.has_coat_map() {\n        return Err(st("Metal does not support clearcoat_tex; use --cpu"));\n    }\n'
-          '    if o.metal && sc.uv_maps() {\n        return Err(st("Metal does not support pictures on by UVs; use --cpu"));\n    }\n'
-          '    if o.metal && sc.furry() {\n        return Err(st("Metal does not support fur; use --cpu"));\n    }\n'
-          '    if o.metal && sc.air.fps > rl(0.0) {\n        return Err(st("Metal does not support snow, rain, lit fog and wind; use --cpu"));\n    }\n', ""))
+         ('        _ if is(&args[1], "devices") => {', '        _ if is(&args[1], "check") => crate::check::run(&args[2..], VERSION, PROJECT_URL),\n        _ if is(&args[1], "devices") => {'))
     edit(work / "main.rs", ("mod anim;", "mod anim;\nmod check;\nmod process;"))
     edit(work / "export.rs", ("fn crc_table()", "pub fn crc_table()"), ("fn crc(", "pub fn crc("))
     native.host(work)
@@ -196,7 +190,7 @@ def main():
         sys.exit(__doc__)
     if not sys.platform.startswith("linux"):
         sys.exit("Run this build on Linux (on Windows, inside WSL).")
-    for tool in ("rustc", "patch", *clang()):
+    for tool in ("rustc", *clang()):
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. See tools/gpu/README.md.")
     jobs = int(os.environ.get("JOBS", 0)) or os.cpu_count() or 1

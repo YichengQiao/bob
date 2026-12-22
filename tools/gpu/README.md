@@ -130,7 +130,7 @@ python3 tools/gpu/build.py --standin  # and the stand-in
 BOB_GPU_LIB=target/libstandin.so python3 tools/gpu/test_gpu.py
 ```
 
-It takes rustc, clang and lld 18, and patch. `BOB_AMD_ARCH="gfx1100"` builds for fewer AMD cards.
+It takes rustc, clang and lld 18. `BOB_AMD_ARCH="gfx1100"` builds for fewer AMD cards.
 
 The kernels are those of the [Metal build](../metal/README.md), one source for all three makers:
 [include/](include) gives clang the words of Metal that they use, and [kernels.cpp](kernels.cpp)
