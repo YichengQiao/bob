@@ -95,7 +95,7 @@ static BobPipelines *pipelines(const char *shader, Error err) {
         }
         // Empty inputs share a read-only placeholder large enough for a RawMat
         // and usable as a zero-area triangle in an empty scene.
-        static const uint8_t zeros[17 * 16] = {};
+        static const uint8_t zeros[19 * 16] = {};
         p->empty = [device newBufferWithBytes:zeros length:sizeof(zeros) options:MTLResourceStorageModeShared];
         cached = p;
         return cached;
