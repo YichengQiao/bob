@@ -509,29 +509,44 @@ fn numbered(path: &str, k: usize) -> String {
 /// the environment.
 #[unconfined]
 fn load_images(sc: &mut Scene) -> Result<(), String> {
-    if !sc.images.is_empty() {
-        return Ok(());
-    }
-    // Only the optional environment may be empty. Skipping a map shifts every later index.
-    if sc.tex.iter().any(|f| f.trim().is_empty()) {
-        return Err(t!("expected a non-empty texture path").text());
-    }
-    sc.tex.put(st(&sc.world.hdri));
     let small = sc.uv_maps();
+    let cached = !sc.images.is_empty();
+    if !cached {
+        // Only the optional environment may be empty. Skipping a map shifts every later index.
+        if sc.tex.iter().any(|f| f.trim().is_empty()) {
+            return Err(t!("expected a non-empty texture path").text());
+        }
+        sc.tex.put(st(&sc.world.hdri));
+    }
+    let mut color = [false; 256];
+    if sc.tex.len() > 1 {
+        let ground = &sc.render.ground_mat;
+        color[ground.ti[0] as usize] = true;
+        for (_, m) in &sc.parts {
+            color[m.mat.ti[0] as usize] = true;
+        }
+    }
     for (i, f) in sc.tex.iter().enumerate() {
         if !f.is_empty() {
+            let srgb = i < 255 && *color.at(i.up());
+            if cached {
+                // A shutter sample can change how a picture is used without changing its path.
+                let im = sc.images.at(i);
+                if im.srgb.is_none() || im.srgb == Some(srgb) {
+                    continue;
+                }
+            }
             let d = std::fs::read(f).map_err(|e| cat!(t!("can't read the picture "), f, w!(": "), &e))?;
             let png = d.starts_with(b"\x89PNG");
-            let color = |m: &Material| m.ti[0] as usize == i.up();
-            let got = if png { decode_png(&d, sc.parts.iter().any(|p| color(&p.1.mat)) || color(&sc.render.ground_mat)) } else { decode_hdr(&d) };
+            let got = if png { decode_png(&d, srgb) } else { decode_hdr(&d) };
             let Some((w, h, px)) = got else {
                 return Err(cat!(t!("can't read the picture "), f, t!(": not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)")));
             };
-            let mut im = Img { w, h, px };
+            let mut im = Img { w, h, px, srgb: if png { Some(srgb) } else { None } };
             if small {
                 shrink(&mut im);
             }
-            sc.images.put(im);
+            if cached { *sc.images.at_mut(i) = im; } else { sc.images.put(im); }
         }
     }
     Ok(())
@@ -630,9 +645,15 @@ fn prepare_frame(it: &mut Interp, src: &str, o: &Opts, at: Real, n: usize, fps: 
     if again {
         // The moments of one frame share the pictures, which take long to read.
         let same = it.time[0].floor() == at.floor();
+        let r = &it.scene.render;
+        let layout = (r.width, r.height, r.transparent);
         let (tex, images) = (std::mem::take(&mut it.scene.tex), std::mem::take(&mut it.scene.images));
         eval_loaded(it, src, o, at, n, fps).map_err(|e| cat!(w!("frame "), at.to_usize(), w!(": "), e))?;
         let sc = &mut it.scene;
+        // Fractional times share the frame's pixel grid and alpha plane.
+        if at != at.floor() {
+            (sc.render.width, sc.render.height, sc.render.transparent) = layout;
+        }
         if same && !images.is_empty() && tex.len() == sc.tex.len().plus(1) && sc.tex.iter().chain([&sc.world.hdri]).zip(tex.iter()).all(|(a, b)| is(a, b)) {
             sc.tex = tex;
             sc.images = images;
@@ -682,13 +703,14 @@ fn render_frame(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: u
     prepare_frame(it, src, o, rl(k.f64()), n, fps, n > 1)?;
     // With shutter=, the frame is the mean of moments spread over the time that the shutter is open.
     let open = fmin(it.scene.render.shutter, rl(1.0));
-    let moments = if open > rl(0.0) { (it.scene.render.spp / 2).max(1).min(32) } else { 1 };
+    let spp = it.scene.render.spp;
+    let moments = if open > rl(0.0) { (spp / 2).max(1).min(32) } else { 1 };
     let mut sum = Vec::new();
     let mut j = 0;
     loop {
         if moments > 1 {
             prepare_frame(it, src, o, open * (rl(j.f64()) + 0.5) / moments.f64() + k.f64(), n, fps, true)?;
-            it.scene.render.spp = it.scene.render.spp.plus(moments).minus(1) / moments;
+            it.scene.render.spp = spp.plus(moments).minus(1) / moments;
             // What falls crosses the air for its part of the time.
             it.scene.render.shutter = open / moments.f64();
         }

@@ -386,6 +386,19 @@ camera((0,-4,0), (0,0,0), fov=40)
         self.assertEqual(len(w), 2)
         return [list(f[24 * 96:25 * 96]) for f in w]
 
+    def test_shutter_samples_share_the_frame_settings(self):
+        scene = """p = box(1) | mat(emissive=(t*4,0.2,0), emission=1)
+first = %s
+render(size=(16,12) if first else (12,16), transparent=first, spp=4 if first else 12,
+       shutter=1, fps=10, ground=false, denoise=false, bounces=0)
+"""
+        with TemporaryDirectory() as d:
+            out = Path(d) / "a.png"
+            run(scene % "true", "--render", out)
+            expected = out.read_bytes()
+            run(scene % "t < 0.05", "--render", out)
+            self.assertEqual(out.read_bytes(), expected)
+
     def test_edges_of_what_moves_are_soft(self):
         soft = lambda row: sum(min(row) + 25 < v < max(row) - 25 for v in row)
         for tex in ("", "yes"):
