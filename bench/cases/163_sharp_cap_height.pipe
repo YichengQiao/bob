@@ -1,0 +1,4 @@
+# check: inv_r disk
+# Both rims together must leave the same thin wall after tilting the axis.
+disk = cyl(1,0.2,segs=32) | bevel(sharp,0.2)
+disk_r = cyl(1,0.2,segs=32) | rot(41,23,17) | bevel(sharp,0.2)

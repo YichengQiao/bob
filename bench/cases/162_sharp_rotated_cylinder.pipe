@@ -1,0 +1,7 @@
+# check: all *
+# A sharp rim is limited by the distance between caps, not by half a facet.
+# The 24-sided example from #31 has volume 2.87207 in every orientation.
+p = cyl(1,1,segs=24,axis=x) | bevel(sharp,0.2)
+p_r = cyl(1,1,segs=24) | bevel(sharp,0.2)
+q = cyl(1,1,segs=32,axis=y) | bevel(sharp,0.15,3)
+q_r = cyl(1,1,segs=32) | rot(17,28,41) | bevel(sharp,0.15,3)
