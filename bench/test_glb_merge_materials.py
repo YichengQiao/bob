@@ -152,6 +152,25 @@ car = box(1) | move(6+t,0,0)
         src = THREE_STEEL.replace('"steel"', 'transmission=0.5')
         self.assertEqual(self.export(src, "--scene", "--merge-materials"), self.export(src, "--scene"))
 
+    def test_same_name_with_distinct_uv_textures(self):
+        from test_obj_uv import UNIT_QUAD_OBJ, png_bytes
+
+        with TemporaryDirectory() as d:
+            quad = Path(d, "quad.obj")
+            quad.write_text(UNIT_QUAD_OBJ)
+            red, blue = Path(d, "red.png"), Path(d, "blue.png")
+            red.write_bytes(png_bytes(4, 4, 2, 8, lambda x, y: (255, 0, 0)))
+            blue.write_bytes(png_bytes(4, 4, 2, 8, lambda x, y: (0, 0, 255)))
+            src = "".join(f'p{i} = load("{quad.as_posix()}") | move({3*i},0,0) | mat("m",texture="{pic.as_posix()}")\n'
+                          for i, pic in enumerate([red, blue, blue, red]))
+            doc = self.export(src, "--scene", "--merge-materials")
+        self.assertEqual([n["extras"]["bob_parts"] for n in doc["nodes"]], [["p0", "p3"], ["p1", "p2"]])
+        self.assertEqual(len(doc["images"]), 2)
+        for mesh in doc["meshes"]:
+            attrs = mesh["primitives"][0]["attributes"]
+            self.assertEqual(doc["accessors"][attrs["TEXCOORD_0"]]["count"],
+                             doc["accessors"][attrs["POSITION"]]["count"])
+
     def test_last_part_only_export_is_unchanged(self):
         doc = self.export(THREE_STEEL, "--merge-materials")
         self.assertEqual(len(doc["meshes"]), 1)
