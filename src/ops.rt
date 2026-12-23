@@ -572,6 +572,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> Mesh {
     let mut quick = r0.is_some();
     let mut tries = 4;
     loop {
+        let mut replay = false;
         let mut work: Vec<Vec<usize>> = Vec::new();
         for pass in [false, true] {
             let first = work.len();
@@ -613,8 +614,16 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> Mesh {
                     discard(c);
                 }
                 discard(std::mem::replace(&mut b, rest));
-                // Once enough cutters failed the long way, the rest are not tried.
-                if b.is_empty() || tries == 0 {
+                if b.is_empty() {
+                    continue;
+                }
+                if tries == 0 {
+                    // All shells share the retry budget. Failures on one can
+                    // leave another partly bevelled despite a closed result.
+                    if r0.map_or(false, |shape| shape.0 > 1) {
+                        replay = true;
+                        break;
+                    }
                     continue;
                 }
             }
@@ -644,11 +653,14 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> Mesh {
         discard(work);
         // Corners next to edges, and edges of four faces, can go unseen from close by. If the
         // part does not hold once they are joined: all of it the long way.
-        if quick {
-            cleanup(&mut out);
-        }
-        if !quick || closed_shape(&out) == r0 {
+        if !quick {
             break;
+        }
+        if !replay {
+            cleanup(&mut out);
+            if closed_shape(&out) == r0 {
+                break;
+            }
         }
         quick = false;
         out = m.clone();
