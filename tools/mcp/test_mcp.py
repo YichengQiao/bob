@@ -299,6 +299,21 @@ def test_batch(c, d):
     check(not r["result"]["isError"] and os.path.isfile(os.path.join(d, "model.stl")),
           "batch: ext alone writes model.<ext>, as in the CLI")
 
+    anim = "render(size=(32,24),spp=1,frames=2)\nb=box(1) | move(t,0,0)\n"
+    r = c.call("eval", {"script": anim, "ext": ["png"], "cwd": d})
+    head, row = body(r).splitlines()
+    check(not r["result"]["isError"] and "<name>.png" not in head
+          and json.loads(row).get("png_frames") == {"first": "model_0000.png", "last": "model_0001.png", "count": 2}
+          and all(os.path.isfile(os.path.join(d, f"model_{i:04d}.png")) for i in range(2)),
+          "batch: numbered PNGs are reported by their actual names")
+    still = "render(size=(16,16),spp=1)\nb=box(1)\n"
+    r = c.call("eval", {"scripts": {"cup": anim, "cup_0000": still, "tail": still},
+                        "out_dir": "frames", "ext": ["png"], "cwd": d})
+    rows = [json.loads(line) for line in body(r).splitlines()[1:]]
+    check(r["result"]["isError"] and body(r).startswith("2/3 ok") and rows[-1]["ok"]
+          and any(not row["ok"] and "cup_0000.png" in row["error"] for row in rows),
+          "batch: report a frame collision even with older Bob binaries")
+
 
 def process_alive(pid):
     if os.name == "nt":

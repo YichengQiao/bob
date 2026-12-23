@@ -72,7 +72,10 @@ An agent pays tokens for every call, so `eval` also builds many models at once, 
   number, a string (a Bob string, such as a material name), a boolean or a list (a tuple).
 - `scripts`: several scripts, `{"name": script}`. With `sets` too, every script gets every variant.
 - `out_dir` writes `out_dir/<name>.<ext>`, or `out_dir/<name>_<k>.<ext>` for variant k (from 0);
-  `ext` is a list of `glb` (the default), `stl`, `obj`, `3mf`, `png`. A lone `script` is named `model`.
+  `ext` is a list of `glb` (the default), `stl`, `obj`, `3mf`, `png`. A lone `script` is named `model`. With `ext` alone, files go in `cwd`.
+  Use `out` only for a single export. A batch reports numbered PNGs in `png_frames` with the
+  first and last filenames and a count. Avoid a still name like `cup_0000` alongside an animated
+  `cup`. Older Bob versions can overwrite the earlier image before the server reports the error.
 
 The result is one line `N/M ok; files: ...`, then one compact JSON line per model with its `name`.
 A failing model does not stop the others; the call is marked as an error if any failed. Building

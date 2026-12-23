@@ -694,7 +694,7 @@ def tool_batch(args, job):
         code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    lines, good = [], 0
+    lines, owners = [], {}
     only = list(scripts)[0] if len(scripts) == 1 else None
     for line in out.splitlines():
         try:
@@ -705,16 +705,33 @@ def tool_batch(args, job):
         name = os.path.splitext(os.path.basename(named))[0] if named else (only or "")
         if sets:  # bob runs each script's variants in order: name_0, name_1, ...
             name = "%s_%d" % (name, len(lines) % len(sets))
-        for key in ("elapsed_ms", "written", "set"):
+        # Animated PNGs use numbered paths. Older CLIs can even report
+        # the same file for two models, leaving only the later one on disk.
+        pngs = []
+        for path in dict.fromkeys(rep.pop("written", [])):
+            key = os.path.normcase(path)
+            if key in owners and owners[key] != len(lines):
+                previous = lines[owners[key]]
+                previous.update(ok=False, error="%s overwritten by %s" % (os.path.basename(path), name))
+                previous.pop("png_frames", None)
+            owners[key] = len(lines)
+            if path.lower().endswith(".png"):
+                pngs.append(os.path.basename(path))
+        if len(pngs) > 1:
+            rep["png_frames"] = {"first": pngs[0], "last": pngs[-1], "count": len(pngs)}
+        for key in ("elapsed_ms", "set"):
             rep.pop(key, None)
         if isinstance(rep.get("parts"), dict):
             rep["parts"] = fold_copies(rep["parts"])
-        good += rep.get("ok") is True
         lines.append(dict({"name": name}, **rep))
+    good = sum(row.get("ok") is True for row in lines)
     head = "%d/%d ok" % (good, n)
     if exts:
         where = os.path.normpath(os.path.join(cwd, out_dir)) if out_dir else cwd
-        head += "; files: %s/<name>.%s" % (where, "|".join(exts))
+        if any("png_frames" in row for row in lines):
+            head += "; files: %s (%s, see png_frames for sequences)" % (where, "|".join(exts))
+        else:
+            head += "; files: %s/<name>.%s" % (where, "|".join(exts))
     body = [head] + ([err.strip()] if err.strip() else []) + [json.dumps(x, separators=(",", ":")) for x in lines]
     return [text("\n".join(body))], good < n
 
