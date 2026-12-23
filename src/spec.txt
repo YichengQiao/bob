@@ -129,7 +129,7 @@ deform(bend|twist|taper,axis=z,angle=45) (taper: factor=0.5) deform(curve,path=[
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0); bevel(vertical) rounds a prism's inner corners too
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
-bob eval [--json|--full] [--strict|--no-strict] [--out f.glb|.stl|.obj|.3mf]... [--format glb|stl|obj|3mf] [--render f.png|.gif|.y4m] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
+bob eval [--json|--full] [--strict|--no-strict] [--out f.glb|.stl|.obj|.3mf]... [--format glb|stl|obj|3mf] [--render f.png|.gif|.y4m] [--preview] [--scene] [--merge-materials] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]
 bob eval [options] [--out-dir DIR] [--ext glb|stl|obj|3mf|png]... [--variant "a=1;b=2"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] f.stl|f.obj   bob spec [topic]   bob version
  --json: {"ok","elapsed_ms","parts":{name:{faces,watertight,volume,bbox_min,bbox_max}}} to 4 digits; a part adds components if not 1, genus if not 0,
   material if set, boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
@@ -137,6 +137,7 @@ bob eval [options] [--out-dir DIR] [--ext glb|stl|obj|3mf|png]... [--variant "a=
  volume(p) and bbox(p) return numbers; section(part,z), clearance(a,b), print(...) write to "log"
  Without --json: a line per part (WT=NO leaks: NM, B count bad edges, open_at is one); 3 or more numbered parts with the same checks are one line, leaf_0..93, with the box of all (sizes vary: not mere copies). -q: only errors and the warnings of the script
  --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
+ --merge-materials: GLB joins static opaque parts of one material (name and values) and UV layout. Names in node extras.bob_parts. Groups, instances, pivots and moving parts stay separate.
  3MF: watertight parts only, in mm (from units()), each with its name and colour
  --no-strict builds a self-crossing extrude2d/revolve outline with a warning instead of an error
  --help prints this usage (also for eval and render); version and --version also print https://github.com/Bndrwe/bob

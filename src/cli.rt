@@ -23,6 +23,7 @@ struct Opts {
     format: String,
     renders: Vec<String>,
     scene: bool,
+    merge_materials: bool,
     /// `--visibility`: report per-part visible pixels in the JSON output.
     visibility: bool,
     spp: usize,
@@ -158,7 +159,7 @@ fn usage() -> String {
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
-    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new() };
+    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge_materials: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new() };
     let mut i = start;
     while i < args.len() {
         let a = args[i].as_str();
@@ -178,6 +179,7 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, String> {
             "--preview" => o.preview = true,
             "--quiet" | "-q" => o.quiet = true,
             "--scene" => o.scene = true,
+            "--merge-materials" => o.merge_materials = true,
             "--visibility" => o.visibility = true,
             "--strict" => o.strict = true,
             "--no-strict" => o.strict = false,
@@ -839,7 +841,7 @@ fn film(it: &mut Interp, parts: &Vec<(String, Mesh)>, src: &str, o: &Opts, n: us
 #[inline(never)]
 fn animated(it: &mut Interp, refs: &Vec<(&str, &Mesh)>, parts: &Vec<(String, Mesh)>, src: &str, o: &Opts, n: usize, fps: usize) -> Result<Vec<u8>, String> {
     let (takes, mut spans) = film(it, parts, src, o, n, fps)?;
-    let data = export::glb(refs, Some(&it.scene), &takes, &mut spans, fps);
+    let data = export::glb(refs, Some(&it.scene), &takes, &mut spans, fps, o.merge_materials);
     for c in &spans {
         if !c.name.is_empty() {
             it.scene.log.put(cat!(w!("clip "), &c.name, w!(": "), G(rl(c.n.minus(1).f64()) / fps.f64(), false), if c.loops { " s, repeats, " } else { " s, " }, Fixed(c.speed, 2), w!(" m/s")));

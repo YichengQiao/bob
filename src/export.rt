@@ -726,9 +726,102 @@ fn picture(im: &Img, k: u32, bin: &mut Vec<u8>) {
     add(bin, &png(im.w, im.h, 3, &px));
 }
 
+/// Use the same material identity for grouping parts and for writing their primitives.
+#[inline(never)]
+fn material_json(mt: &Material, scene: Option<&Scene>, ext_used: &mut Vec<&'static str>, pics: &mut Vec<u32>) -> String {
+    // Pictures on by UVs go into the file. The boxed ones are named in extras.
+    let sheet = !mt.uv().is_empty();
+    let mut ext = String::new();
+    if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
+        put!(ext, "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":", Jf(mt.emission_strength), '}');
+        uses(ext_used, "KHR_materials_emissive_strength");
+    }
+    if mt.transmission > rl(0.0) {
+        put!(ext, Sep);
+        put!(ext, "\"KHR_materials_transmission\":{\"transmissionFactor\":", Jf(mt.transmission), "},\"KHR_materials_ior\":{\"ior\":", Jf(mt.ior), '}');
+        uses(ext_used, "KHR_materials_transmission");
+        uses(ext_used, "KHR_materials_ior");
+    }
+    if mt.clearcoat > rl(0.0) {
+        put!(ext, Sep);
+        put!(ext, "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":", Jf(mt.clearcoat), ",\"clearcoatRoughnessFactor\":0.05}");
+        uses(ext_used, "KHR_materials_clearcoat");
+    }
+    if mt.sheen > rl(0.0) {
+        put!(ext, Sep);
+        put!(ext, "\"KHR_materials_sheen\":{\"sheenColorFactor\":[", Jfs(&[mt.color.x * mt.sheen, mt.color.y * mt.sheen, mt.color.z * mt.sheen]), "],\"sheenRoughnessFactor\":0.5}");
+        uses(ext_used, "KHR_materials_sheen");
+    }
+    let base = mean_color(mt);
+    let alpha = normalized_factor(mt.alpha);
+    let mut mat = String::new();
+    put!(mat, "{\"name\":", Quoted(&mt.name, false), ',');
+    sheets(mt, sheet && scene.map_or(false, |s| !s.images.is_empty()), pics, &mut mat);
+    put!(mat, "\"baseColorFactor\":[",
+        Jfs(&[normalized_factor(base.x), normalized_factor(base.y), normalized_factor(base.z), alpha]),
+        "],\"metallicFactor\":", Jf(normalized_factor(mt.metallic)), ",\"roughnessFactor\":", Jf(if sheet && mt.ti[1] > 0 { rl(1.0) } else { normalized_factor(mt.roughness) }),
+        "},\"emissiveFactor\":[", Jfs(&[clamp(mt.emissive.x, rl(0.0), rl(1.0)), clamp(mt.emissive.y, rl(0.0), rl(1.0)), clamp(mt.emissive.z, rl(0.0), rl(1.0))]), ']',
+        if alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
+    if !ext.is_empty() {
+        put!(mat, ",\"extensions\":{", ext, '}');
+    }
+    let boxed = |k: usize| tex_path(scene, if sheet { 0 } else { *mt.ti.at(k) });
+    let (tp0, tp1, tp2) = (boxed(0), boxed(1), boxed(2));
+    if !mt.shader.is_empty() || !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
+        put!(mat, w!(",\"extras\":{"));
+        if !mt.shader.is_empty() {
+            put!(mat, "\"bob_shader\":", Quoted(&mt.shader, false), ",\"bob_color\":[", Jfs(&[mt.color.x, mt.color.y, mt.color.z]), "],\"bob_color2\":[", Jfs(&[mt.color2.x, mt.color2.y, mt.color2.z]), "],\"bob_scale\":", Jf(mt.shader_scale.abs()));
+        }
+        if !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
+            if !mt.shader.is_empty() {
+                put!(mat, ',');
+            }
+            put!(mat, "\"bob_tscale\":", Jf(mt.tscale));
+            if !tp0.is_empty() {
+                put!(mat, ",\"bob_texture\":", Quoted(tp0, false));
+            }
+            if !tp1.is_empty() {
+                put!(mat, ",\"bob_rough_tex\":", Quoted(tp1, false));
+            }
+            if !tp2.is_empty() {
+                put!(mat, ",\"bob_bump_tex\":", Quoted(tp2, false));
+            }
+        }
+        put!(mat, '}');
+    }
+    put!(mat, '}');
+    mat
+}
+
+/// Indices into the original parts, in first occurrence order. A blank key keeps a
+/// node independent. Picture numbers must be shared across keys to distinguish maps.
+#[inline(never)]
+fn batches(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>) -> Vec<(String, Vec<usize>)> {
+    let mut out: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut pics = Vec::new();
+    let mut ext = Vec::new();
+    for (i, (name, m)) in parts.iter().enumerate() {
+        let mut key = String::new();
+        if !m.faces.is_empty() && m.pivot.is_none() && m.mat.bind().is_none()
+            && normalized_factor(m.mat.alpha) >= rl(1.0) && m.mat.transmission <= rl(0.0)
+            && !takes.iter().any(|t| is(&t.name, name) && (!t.path.is_empty() || !t.poses.is_empty()))
+            && scene.map_or(true, |s| s.pivot_default == 0 && group_of(&s.tags, name).is_empty()
+                && s.glb_instances.as_ref().and_then(|gs| gs.placements.at(i).as_ref()).is_none()) {
+            key = material_json(&m.mat, scene, &mut ext, &mut pics);
+            if let Some((_, ids)) = out.iter_mut().find(|p| is(&p.0, &key)
+                && m.mat.uv().is_empty() == parts.at(*p.1.at(0)).1.mat.uv().is_empty()) {
+                ids.put(i);
+                continue;
+            }
+        }
+        out.put((key, vec![i]));
+    }
+    out
+}
+
 /// glTF 2.0 binary, Y-up as the spec requires (our Z-up is rotated).
 /// `takes` holds the skeleton of every part that moves with one, pose by pose, at `fps` a second.
-pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>, spans: &mut Vec<Clip>, fps: usize) -> Vec<u8> {
+pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>, spans: &mut Vec<Clip>, fps: usize, merge_materials: bool) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut meshes = String::new();
     let mut accessors = String::new();
@@ -758,13 +851,17 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
     let mut movers: Vec<Mover> = Vec::new();
     // The pictures in the file (see `sheets`).
     let mut pics: Vec<u32> = Vec::new();
-    for (name, part) in parts {
+    let units = if merge_materials { batches(parts, scene, takes) } else { Vec::new() };
+    for index in 0..if merge_materials { units.len() } else { parts.len() } {
+        let ids = units.get(index).map(|p| &p.1);
+        let original = ids.map_or(index, |v| *v.at(0));
+        let (name, part) = parts.at(original);
         let take = takes.iter().find(|t| is(&t.name, name) && !t.poses.is_empty());
         let path = takes.iter().find(|t| is(&t.name, name) && !t.path.is_empty());
         let part = take.map_or(*part, |t| &t.rest);
         let g = if take.is_some() { "" } else { group_of(tags, name) };
         let base_p = origin(tags, g);
-        let copy = if take.is_some() || path.is_some() { None } else { groups.and_then(|gs| gs.placements.at(pi).as_ref()) };
+        let copy = if take.is_some() || path.is_some() { None } else { groups.and_then(|gs| gs.placements.at(original).as_ref()) };
         let default_mode = scene.map_or(0, |s| s.pivot_default);
         let mut pivot = base_p;
         if copy.is_none() && take.is_none() {
@@ -780,6 +877,15 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         let mut pv = pivot;
         put!(nodes, Sep);
         put!(nodes, "{\"name\":", Quoted(name, false));
+        if let Some(v) = ids {
+            if v.len() > 1 {
+                put!(nodes, ",\"extras\":{\"bob_parts\":[");
+                for (j, i) in v.iter().enumerate() {
+                    put!(nodes, if j == 0 { "" } else { "," }, Quoted(parts.at(*i).0, false));
+                }
+                put!(nodes, "]}");
+            }
+        }
         let shift = pivot.sub(base_p);
         if shift.x != rl(0.0) || shift.y != rl(0.0) || shift.z != rl(0.0) {
             put!(nodes, ",\"translation\":", Yup(shift));
@@ -811,8 +917,17 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let sh = shade(m);
-        if sh.idx.is_empty() {
+        let mut sh = shade(m);
+        // Shade each part on its own so joining never smooths a boundary.
+        if let Some(v) = ids {
+            for j in 1..v.len() {
+                let next = shade(parts.at(*v.at(j)).1);
+                for p in &next.pos { sh.pos.put(*p); }
+                for n in &next.nrm { sh.nrm.put(*n); }
+                for t in &next.uv { sh.uv.put(*t); }
+            }
+        }
+        if sh.pos.is_empty() {
             // glTF forbids empty accessors: an empty part is a bare named node.
             put!(nodes, '}');
             continue;
@@ -868,68 +983,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
             push_uvs(&mut bin, &sh.uv);
             table(&mut views, &mut accessors, n_view.plus(more), at, sh.uv.len().times(8), sh.uv.len(), "5126,\"type\":\"VEC2\"", ",\"target\":34962");
         }
-        let mt = &m.mat;
-        // Pictures on by UVs go into the file. The boxed ones are named in extras.
-        let sheet = !mt.uv().is_empty();
-        let mut ext = String::new();
-        if mt.emission_strength != rl(1.0) && mt.emissive.max_comp() > rl(0.0) {
-            put!(ext, "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":", Jf(mt.emission_strength), '}');
-            uses(&mut ext_used, "KHR_materials_emissive_strength");
-        }
-        if mt.transmission > rl(0.0) {
-            put!(ext, Sep);
-            put!(ext, "\"KHR_materials_transmission\":{\"transmissionFactor\":", Jf(mt.transmission), "},\"KHR_materials_ior\":{\"ior\":", Jf(mt.ior), '}');
-            uses(&mut ext_used, "KHR_materials_transmission");
-            uses(&mut ext_used, "KHR_materials_ior");
-        }
-        if mt.clearcoat > rl(0.0) {
-            put!(ext, Sep);
-            put!(ext, "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":", Jf(mt.clearcoat), ",\"clearcoatRoughnessFactor\":0.05}");
-            uses(&mut ext_used, "KHR_materials_clearcoat");
-        }
-        if mt.sheen > rl(0.0) {
-            put!(ext, Sep);
-            put!(ext, "\"KHR_materials_sheen\":{\"sheenColorFactor\":[", Jfs(&[mt.color.x * mt.sheen, mt.color.y * mt.sheen, mt.color.z * mt.sheen]), "],\"sheenRoughnessFactor\":0.5}");
-            uses(&mut ext_used, "KHR_materials_sheen");
-        }
-        let base = mean_color(mt);
-        let alpha = normalized_factor(mt.alpha);
-        let mut mat = String::new();
-        put!(mat, "{\"name\":", Quoted(&mt.name, false), ',');
-        sheets(mt, sheet && scene.map_or(false, |s| !s.images.is_empty()), &mut pics, &mut mat);
-        put!(mat, "\"baseColorFactor\":[",
-            Jfs(&[normalized_factor(base.x), normalized_factor(base.y), normalized_factor(base.z), alpha]),
-            "],\"metallicFactor\":", Jf(normalized_factor(mt.metallic)), ",\"roughnessFactor\":", Jf(if sheet && mt.ti[1] > 0 { rl(1.0) } else { normalized_factor(mt.roughness) }),
-            "},\"emissiveFactor\":[", Jfs(&[clamp(mt.emissive.x, rl(0.0), rl(1.0)), clamp(mt.emissive.y, rl(0.0), rl(1.0)), clamp(mt.emissive.z, rl(0.0), rl(1.0))]), ']',
-            if alpha < rl(1.0) { ",\"alphaMode\":\"BLEND\"" } else { "" });
-        if !ext.is_empty() {
-            put!(mat, ",\"extensions\":{", ext, '}');
-        }
-        let boxed = |k: usize| tex_path(scene, if sheet { 0 } else { *mt.ti.at(k) });
-        let (tp0, tp1, tp2) = (boxed(0), boxed(1), boxed(2));
-        if !mt.shader.is_empty() || !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
-            put!(mat, w!(",\"extras\":{"));
-            if !mt.shader.is_empty() {
-                put!(mat, "\"bob_shader\":", Quoted(&mt.shader, false), ",\"bob_color\":[", Jfs(&[mt.color.x, mt.color.y, mt.color.z]), "],\"bob_color2\":[", Jfs(&[mt.color2.x, mt.color2.y, mt.color2.z]), "],\"bob_scale\":", Jf(mt.shader_scale.abs()));
-            }
-            if !tp0.is_empty() || !tp1.is_empty() || !tp2.is_empty() {
-                if !mt.shader.is_empty() {
-                    put!(mat, ',');
-                }
-                put!(mat, "\"bob_tscale\":", Jf(mt.tscale));
-                if !tp0.is_empty() {
-                    put!(mat, ",\"bob_texture\":", Quoted(tp0, false));
-                }
-                if !tp1.is_empty() {
-                    put!(mat, ",\"bob_rough_tex\":", Quoted(tp1, false));
-                }
-                if !tp2.is_empty() {
-                    put!(mat, ",\"bob_bump_tex\":", Quoted(tp2, false));
-                }
-            }
-            put!(mat, '}');
-        }
-        put!(mat, '}');
+        let mat = material_json(&m.mat, scene, &mut ext_used, &mut pics);
         // Parts share one glTF material when its name and all its values are equal.
         let mut mat_i = 0;
         while mat_i < mat_keys.len() && !is(mat_keys[mat_i].as_str(), mat.as_str()) {
