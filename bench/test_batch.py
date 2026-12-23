@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -46,9 +47,34 @@ def report(line):
     return j
 
 
+def test_frame_collision(d):
+    # The still has the name of the second frame. Reject the later job
+    # before writing even its GLB, and leave the next job runnable.
+    paths = []
+    for name, width, frames in [("cup", 32, 2), ("cup_0001", 16, 1), ("cup_0002", 24, 1)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"render(size=({width},16),spp=1,frames={frames})\nb=box(1)\n")
+        paths.append(path)
+    for first, second in [(0, 1), (1, 0)]:
+        out = tempfile.mkdtemp(dir=d)
+        code, lines, _ = bob("eval", "--ext", "glb", "--ext", "png", "--out-dir", out,
+                             paths[first], paths[second], paths[2])
+        rows = list(map(json.loads, lines.splitlines()))
+        check(code == 1 and [r["ok"] for r in rows] == [True, False, True]
+              and "cup_0001.png" in rows[1].get("error", ""), "batch: a frame and a still cannot share a file")
+        with open(os.path.join(out, "cup_0001.png"), "rb") as f:
+            width = struct.unpack(">I", f.read(20)[16:20])[0]
+        check(width == (32 if first == 0 else 16)
+              and sorted(os.listdir(out)) == sorted(["cup_0001.png", "cup_0002.png", "cup_0002.glb"]
+                                                    + (["cup.glb", "cup_0000.png"] if first == 0 else ["cup_0001.glb"])),
+              "batch: first result survives, failed job writes nothing and next still succeeds")
+
+
 def main():
     d = tempfile.mkdtemp(prefix="bob_batch_test_")
     try:
+        test_frame_collision(d)
         # Every case (passing and failing) and example, in one batch and one by one.
         files = sorted(glob.glob(os.path.join("bench", "cases", "*.pipe"))) + sorted(glob.glob(os.path.join("examples", "*.pipe")))
         for sub in ("b", "v", "x"):  # --out-dir writes into a folder that exists

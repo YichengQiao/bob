@@ -879,10 +879,16 @@ fn left_out(sc: &mut Scene, chosen: &Vec<(String, Mesh)>) {
 /// script there).
 #[unconfined]
 #[inline(never)]
-fn cmd_eval(o: &Opts, src: &Result<String, String>, tag: &str) -> Result<(), String> {
+fn cmd_eval(o: &Opts, src: &Result<String, String>, tag: &str, prior: &mut Vec<String>) -> Result<(), String> {
     let mut it = Interp::new();
     let (mut chosen, mut written) = (Vec::new(), Vec::new());
-    let r = eval_with(&mut it, &mut chosen, &mut written, o, src, tag);
+    let r = eval_with(&mut it, &mut chosen, &mut written, o, src, tag, prior);
+    // Keep even the files written before a later frame failed.
+    if !tag.is_empty() {
+        while let Some(path) = written.pop() {
+            prior.put(path);
+        }
+    }
     // Here, and not at each of the places where that returns.
     discard(it);
     discard(chosen);
@@ -891,7 +897,7 @@ fn cmd_eval(o: &Opts, src: &Result<String, String>, tag: &str) -> Result<(), Str
 }
 
 #[unconfined]
-fn eval_with(mut it: &mut Interp, chosen: &mut Vec<(String, Mesh)>, mut written: &mut Vec<String>, o: &Opts, src: &Result<String, String>, tag: &str) -> Result<(), String> {
+fn eval_with(mut it: &mut Interp, chosen: &mut Vec<(String, Mesh)>, mut written: &mut Vec<String>, o: &Opts, src: &Result<String, String>, tag: &str, prior: &Vec<String>) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let src = src.as_ref().map_err(|e| st(e))?;
     let fps0 = if o.fps > 0 { o.fps } else { 30 };
@@ -914,6 +920,28 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<(String, Mesh)>, mut written:
     }
     if n < 1 || n > 10000 || fps < 1 || fps > 1000 {
         return Err(st("frames must be 1 to 10000 and fps 1 to 1000"));
+    }
+    // Check every output before writing any of this model. For a PNG sequence
+    // the frame number goes just before .png, as in numbered().
+    for old in prior {
+        for path in &o.outs {
+            if is(old, path) {
+                return Err(cat!("batch already wrote ", old));
+            }
+        }
+        for path in &o.renders {
+            let clash = if n > 1 && ends_with_ci(path, ".png") {
+                if old.len() != path.len().plus(5) {
+                    continue;
+                }
+                let end = old.len().saturating_sub(4);
+                old.get(end.saturating_sub(4)..end).and_then(parse_usize)
+                    .is_some_and(|k| k < n && is(old, &numbered(path, k)))
+            } else { is(old, path) };
+            if clash {
+                return Err(cat!("batch already wrote ", old));
+            }
+        }
     }
     // Which parts to export.
     // The parts bound to a skeleton go out together, body, eyes and clothes, in place of the last part.
@@ -1289,6 +1317,7 @@ fn run_all(o: &mut Opts) -> Result<(), String> {
     if scripts.is_empty() {
         scripts.put(w!("-").text());
     }
+    let mut prior = Vec::new();
     let nset = o.sets.len();
     let mut r = Ok(());
     for s in &scripts {
@@ -1329,7 +1358,7 @@ fn run_all(o: &mut Opts) -> Result<(), String> {
                 }
             }
             o.script = st(s);
-            if let Err(e) = cmd_eval(o, &src, &tag) {
+            if let Err(e) = cmd_eval(o, &src, &tag, &mut prior) {
                 r = Err(if batch {
                     say_error(&tag, &e);
                     String::new()
@@ -1341,6 +1370,7 @@ fn run_all(o: &mut Opts) -> Result<(), String> {
             k += 1;
         }
     }
+    discard(prior);
     discard(vs);
     discard(scripts);
     discard(exts);
