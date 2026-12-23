@@ -1883,6 +1883,169 @@ fn erode_convex(m: &Mesh, planes: Vec<(V3, Real)>, t: Real, open_top: bool) -> M
     out
 }
 
+// When a short side shrinks past zero, its neighbours cross even though
+// the face as a whole can still have positive area. Ignore contacts within
+// the weld tolerance, where two corners are about to become one.
+#[inline(never)]
+fn folded_corner(m: &Mesh, inner: &Mesh, f: &Vec<u32>, tol: Real) -> bool {
+    let k = f.len();
+    if k < 4 { return false; }
+    let point = |i: usize| *inner.verts.at(*f.at(i.modulo(k)) as usize);
+    let straddles = |n: V3, a: V3, b: V3, c: V3, d: V3| {
+        let side = n.cross(b.sub(a));
+        let eps = tol * side.len();
+        let x = side.dot(c.sub(a));
+        let y = side.dot(d.sub(a));
+        (x > eps && y < -eps) || (x < -eps && y > eps)
+    };
+    let mut i = 0;
+    while i < k {
+        let (b, c) = (point(i.plus(1)), point(i.plus(2)));
+        let u = *m.verts.at(*f.at(i.plus(1).modulo(k)) as usize);
+        let v = *m.verts.at(*f.at(i.plus(2).modulo(k)) as usize);
+        let before = v.sub(u);
+        let after = c.sub(b);
+        if before.dot(after) < rl(0.0) && before.cross(after).len2() <= tol * tol * before.len2() {
+            let (a, d) = (point(i), point(i.plus(3)));
+            let n = m.face_normal(f);
+            if straddles(n, a, b, c, d) && straddles(n, c, d, a, b) {
+                // A warped face can cross in projection only. Check the
+                // distance between the lines in three dimensions.
+                let axis = b.sub(a).cross(d.sub(c));
+                if axis.dot(c.sub(a)).abs() <= tol * axis.len() { return true; }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+// A planar cut can advance past one corner of a ridge. Intersect the
+// remaining spokes with the moved plane, then sew the two rims together.
+// Only repair a single isolated crossing, never guess through another one.
+#[inline(never)]
+fn trim_ridge(m: &Mesh, inner: &Mesh, top: Real, tol: Real) -> Option<Mesh> {
+    let mut edge = None;
+    for f in &m.faces {
+        let mut a = *f.at(f.len().minus(1));
+        for b in f {
+            if a < *b {
+                let old = (*m.verts.at(*b as usize)).sub((*m.verts.at(a as usize)));
+                let new = (*inner.verts.at(*b as usize)).sub((*inner.verts.at(a as usize)));
+                if old.dot(new) < rl(0.0) && new.len() > tol {
+                    if edge.is_some() { return None; }
+                    edge = Some((a, *b));
+                }
+            }
+            a = *b;
+        }
+    }
+    let (a, b) = edge?;
+    if (top - (*m.verts.at(a as usize)).z).abs() < tol || (top - (*m.verts.at(b as usize)).z).abs() < tol {
+        return None;
+    }
+    for (u, v) in [(a, b), (b, a)] {
+        let mut out = Mesh::new();
+        let mut rim = Vec::new();
+        let ok = trim_fan(m, inner, u, v, tol, &mut out, &mut rim);
+        discard(rim);
+        if ok.is_some() { return Some(out); }
+        discard(out);
+    }
+    None
+}
+
+#[inline(never)]
+fn trim_fan(m: &Mesh, inner: &Mesh, u: u32, v: u32, tol: Real, out: &mut Mesh, rim: &mut Vec<(u32, u32)>) -> Option<()> {
+    let point = |j: u32| *inner.verts.at(j as usize);
+    let mut n = V3::zero();
+    // The faces meeting u alone must form one flat cutting surface.
+    for f in &m.faces {
+        if !f.iter().any(|j| *j == u) || f.iter().any(|j| *j == v) { continue; }
+        let normal = m.face_normal(f);
+        if rim.is_empty() { n = normal; }
+        if normal.dot(n) < rl(1.0) - 1e-9 { return None; }
+        let mut a = *f.at(f.len().minus(1));
+        for b in f {
+            if n.dot(point(*b).sub(point(u))).abs() > tol { return None; }
+            if a != u && *b != u { rim.put((a, *b)); }
+            a = *b;
+        }
+    }
+    let h = n.dot(point(v).sub(point(u)));
+    if h <= tol || n.dot((*m.verts.at(v as usize)).sub((*m.verts.at(u as usize)))) >= -tol { return None; }
+    // Keep the old indices for the later pass that raises the peaks.
+    // Neither end of this edge is a peak, so reuse them for the first two hits.
+    out.verts = inner.verts.clone();
+    let mut hits: Vec<(u32, u32)> = Vec::new();
+    for f in &m.faces {
+        let k = f.len();
+        let mut start = 0;
+        while start < k && *f.at(start) != v { start += 1; }
+        if start == k {
+            if !f.iter().any(|j| *j == u) { out.faces.put(f.clone()); }
+            continue;
+        }
+        let mut g: Vec<u32> = Vec::new();
+        let mut i = 1;
+        while i < k {
+            let j = *f.at(start.plus(i).modulo(k));
+            if j != u {
+                if i == 1 || i.plus(1) == k {
+                    let d = n.dot(point(j).sub(point(u)));
+                    if d >= -tol { return None; }
+                    let id = match hits.iter().find(|p| p.0 == j) {
+                        Some(p) => p.1,
+                        None => {
+                            let q = point(v).add(point(j).sub(point(v)).mul(h / (h - d)));
+                            let id = if hits.is_empty() { u } else if hits.len() == 1 { v } else { out.verts.len().u32() };
+                            if id as usize == out.verts.len() { out.verts.put(q); }
+                            else { *out.verts.at_mut(id as usize) = q; }
+                            hits.put((j, id));
+                            id
+                        }
+                    };
+                    if i == 1 { g.put(id); g.put(j); }
+                    else { g.put(j); g.put(id); }
+                } else { g.put(j); }
+            } else if i != 1 && i.plus(1) != k { return None; }
+            i += 1;
+        }
+        if g.len() < 3 || out.face_normal(&g).dot(m.face_normal(f)) <= rl(0.0) { return None; }
+        rim.put((*g.at(0), *g.at(g.len().minus(1))));
+        out.faces.put(g);
+    }
+    let enough = hits.len() >= 2 && rim.len() >= 3;
+    discard(hits);
+    if !enough { return None; }
+    // Each directed rim edge must belong to the same simple loop.
+    let mut cap: Vec<u32> = room(rim.len());
+    let mut next = rim.at(0).0;
+    while !rim.is_empty() {
+        if cap.iter().any(|j| *j == next) { return None; }
+        cap.put(next);
+        let mut i = 0;
+        while i < rim.len() && rim.at(i).0 != next { i += 1; }
+        if i == rim.len() { return None; }
+        next = rim.at(i).1;
+        rim.remove(i);
+    }
+    if next != *cap.at(0) || out.face_normal(&cap).dot(n) <= rl(0.0) { return None; }
+    let x = perp(n);
+    let y = n.cross(x);
+    let mut pts = room(cap.len());
+    for j in &cap {
+        let p = *out.verts.at(*j as usize);
+        pts.put((x.dot(p), y.dot(p)));
+    }
+    let bad = crosses(&pts);
+    discard(pts);
+    if bad { return None; }
+    out.faces.put(cap);
+    if !is_watertight(out) || !(out.volume() > rl(0.0)) { return None; }
+    Some(())
+}
+
 /// Hollows a solid, leaving walls of thickness t; open_top removes the top cap.
 /// None when a convex solid has no room inside the walls, or a face is narrower
 /// than the wall: its offset turns over, and the inner surface passes through itself.
@@ -1909,6 +2072,11 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<Mesh> {
         return None;
     }
     if open_top {
+        if m.faces.iter().any(|f| folded_corner(m, &inner, f, tol)) {
+            let trimmed = trim_ridge(m, &inner, hi.z, tol);
+            discard(inner);
+            inner = trimmed?;
+        }
         let mut i = 0;
         while i < m.verts.len() {
             // Top vertices off a flat top face (a peak) still go straight up.
