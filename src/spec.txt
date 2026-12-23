@@ -146,4 +146,4 @@ bob eval [options] [--out-dir DIR] [--ext glb|stl|obj|3mf|png]... [--variant "a=
   one ray per pixel centre through the scene camera and size; first surface hit counts, glass too, ground can hide but is not a part
  Batch: several scripts, --out-dir, --ext or --variant run each script (and each variant: the --variant sets on top of --set) in one process,
   writing DIR/<stem>.<ext> (DIR/<stem>_<k>.<ext> for variant k; DIR must exist; --ext defaults to glb) and one --json line each with
-  "script" (and "set") first, in order. A failing one does not stop the rest; any failing exits 1. Outputs match single runs byte for byte
+  "script" (and "set") first, in order. Reusing an output path in the batch fails the later model. A failing one does not stop the rest; any failing exits 1. Outputs match single runs byte for byte
