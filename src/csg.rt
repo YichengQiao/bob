@@ -911,6 +911,11 @@ fn near_or_moved(a: &mut Mesh, b: &Mesh, op: Op) -> Result<(), bool> {
     let (lo, hi) = b.bbox();
     let e = hi.sub(lo).len();
     let mut r = boolean_near(a, b, &[b], op, false);
+    // A nudge can leave a thin lid on a through cut that ends flush with
+    // a face. First try tracing the segments along the face edges.
+    if r == Err(true) && op == Op::Subtract {
+        r = near_faces(a, b, &[b], op, false, true);
+    }
     let mut s = 1e-5 * e;
     while r == Err(true) && s < 2e-3 * e {
         let t = b.transformed(&Mat::translate(vf(0.31, 0.57, 0.76).mul(s)));
@@ -928,6 +933,11 @@ fn near_or_moved(a: &mut Mesh, b: &Mesh, op: Op) -> Result<(), bool> {
 /// Err(false) then if that would split `a` or open or close a tunnel.
 #[inline(never)]
 pub fn boolean_near(a: &mut Mesh, b: &Mesh, tools: &[&Mesh], op: Op, same: bool) -> Result<(), bool> {
+    near_faces(a, b, tools, op, same, same)
+}
+
+#[inline(never)]
+fn near_faces(a: &mut Mesh, b: &Mesh, tools: &[&Mesh], op: Op, same: bool, sides: bool) -> Result<(), bool> {
     let nv = a.verts.len();
     if (!same && a.faces.len() < 4096) || b.faces.is_empty() || op == Op::Intersect {
         return Err(false);
@@ -937,7 +947,7 @@ pub fn boolean_near(a: &mut Mesh, b: &Mesh, tools: &[&Mesh], op: Op, same: bool)
     let mut outer = filled(nv, false);
     let (mut p, ray) = near_split(a, tools, (blo, bhi), 1e-6 * scale, ahi.sub(alo).max(V3::splat(rl(1e-9))).len(), &mut outer, same).ok_or(false)?;
     p.verts = std::mem::take(&mut a.verts);
-    let polys = local_polys(&p, b, op, &ray, scale, false, same);
+    let polys = local_polys(&p, b, op, &ray, scale, false, sides);
     a.verts = std::mem::take(&mut p.verts);
     discard(ray);
     // The corners of p on faces that stay go first in r, so that the weld keeps them in

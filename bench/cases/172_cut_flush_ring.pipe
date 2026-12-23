@@ -1,0 +1,6 @@
+# One end of the cutter is flush with the ring. Both poses have two through holes.
+# check: all *
+_ring = pipe(1,0.05,0.2,segs=1024) | rot(90,0,0)
+_tool = box(0.1,0.1,0.3,at=(0.3,0.2,-0.05)) | rot(90,0,0)
+part = _ring | cut(_tool)
+part_r = _ring | rot(0,0,90) | cut(_tool | rot(0,0,90))
