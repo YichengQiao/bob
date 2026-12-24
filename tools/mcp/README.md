@@ -2,8 +2,8 @@
 
 `bob-mcp.py` lets any MCP client (Claude Desktop, Cursor, Claude Code, and others) use Bob as a
 tool. It is one Python 3 file with no dependencies (Python 3.8 or newer, standard library only).
-It speaks MCP over stdio and runs the `bob` command, so it works wherever `bob` works: natively on
-Linux, through Docker on macOS and through WSL on Windows, as the installers set it up.
+It speaks MCP over stdio and runs the `bob` command, so it works wherever `bob` works, also where the
+installers had to put Bob in Docker or WSL.
 
 The installers (`tools/install.sh`, `tools/install.ps1`) put `bob-mcp.py` next to `bob` (in
 `~/.local/bin`, or `%USERPROFILE%\.local\bin` on Windows) and print the Claude Code line below
@@ -86,9 +86,9 @@ Relative paths (outputs, and textures or HDRIs a script names) are resolved agai
 Desktop apps start it in `/` or in their own install folder, so the server then uses `~/bob-mcp`.
 Results always give full paths. Folders for outputs are created as needed.
 
-Paths inside `cwd` reach Bob as relative paths, which work through Docker and WSL too. On Windows,
-other absolute paths are converted for WSL (`D:\renders\a.png` becomes `/mnt/d/renders/a.png`).
-On macOS, files outside your home folder and `cwd` are not visible to the Docker container.
+Paths inside `cwd` reach Bob as relative paths, which work through Docker and WSL too. Where Bob runs in WSL,
+other absolute paths are converted for it (`D:\renders\a.png` becomes `/mnt/d/renders/a.png`).
+Where Bob runs in Docker, files outside your home folder and `cwd` are not visible to it.
 
 ## Settings
 

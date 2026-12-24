@@ -1,6 +1,6 @@
 --- cli.rs
 +++ cli.rs
-@@ -602,12 +602,15 @@
+@@ -637,12 +637,15 @@
      Some((w, h, px))
  }
  
@@ -17,9 +17,9 @@
          // The moments of one frame share the pictures, which take long to read.
          let same = it.time[0].floor() == at.floor();
          let (tex, images) = (std::mem::take(&mut it.scene.tex), std::mem::take(&mut it.scene.images));
-@@ -632,6 +635,12 @@
+@@ -667,6 +670,18 @@
      if sc.render.spp > 1 << 16 {
-         return Err(st("render: spp is at most 65536"));
+         return Err(t!("render: spp is at most 65536").text());
      }
 +    if o.metal && sc.has_coat_map() {
 +        return Err(st("Metal does not support clearcoat_tex; use --cpu"));
@@ -27,10 +27,16 @@
 +    if o.metal && sc.uv_maps() {
 +        return Err(st("Metal does not support pictures on by UVs; use --cpu"));
 +    }
++    if o.metal && sc.furry() {
++        return Err(st("Metal does not support fur; use --cpu"));
++    }
++    if o.metal && sc.air.fps > rl(0.0) {
++        return Err(st("Metal does not support snow, rain, lit fog and wind; use --cpu"));
++    }
      load_images(sc)
  }
  
-@@ -980,12 +989,7 @@
+@@ -1049,12 +1064,7 @@
          }
          it.held = held;
      }

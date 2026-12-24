@@ -1,7 +1,7 @@
 Bob-Pipe (Sculta-Pipe compatible): Z up, metres, degrees, # comments. More: bob spec materials|scene|anim|rig|sculta|cli|all
 name = shape(...) | op(...) | ...  (a line starting with | continues; _name: not exported)
  x = 0.5; def f(a, b=a*2) = expr; [e for i in range(n) if c]; a if c else b; points (x,y,z)
- + - * / // % ** sqrt sin cos tan asin acos atan atan2 exp log pow int float abs floor ceil round min max len sum range linspace zip str pi radians degrees
+ + - * / // % ** sqrt sin cos tan (these take radians: sin(radians(90)) is 1) asin acos atan atan2 exp log pow int float abs floor ceil round min max len sum range linspace zip str pi radians degrees
  rand(i,seed=0) clamp(x,lo,hi) spline(pts,n=8)
 Args by position or name. Shapes are centred on the origin; all take at=(x,y,z)|[points] (a copy at each), z0= (bottom at z0, then at= adds), rot=(rx,ry,rz)
  box(sx,sy=sx,sz=sy) cyl(r,h,axis=z) cone(r0,r1,h) sphere(r) icosphere(r,subdiv) torus(R,r) (in XY) pipe(ro,ri,h): round ones take segs=32
@@ -11,7 +11,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  move(x,y,z) rot(rx,ry,rz,origin=) scale(s|sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
- More: solidify gear thread text3d loft sheet bezier deform inst group pivot join inset bisect remesh decimate (sculta); terrain (scene); volume bbox section clearance print (cli)
+ More: solidify gear thread text3d loft sheet bezier nurbs deform inst group pivot join inset bisect remesh decimate (sculta); terrain (scene); volume bbox section clearance print (cli)
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -38,8 +38,12 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
   An OBJ with UVs has them on by its UVs, and in the GLB, also normal_tex= (OpenGL, bump= strength); tscale= or uv=false boxes them on. PNG colour is sRGB, the rest linear
  round=m: edges shade as if rounded by m (render(round=) for all); by default a little, 0: sharp
  wear=0..1 smudges (presets are a little uneven and fabric is woven; wear=0: spotless); dirt=0..1 grime in crevices; aniso=0..1 brushed metal, brush=spun|sunburst grooves round|out from the vertical axis; rough_var=0..1 uneven gloss; edge=(r,g,b) metal grazing tint; plank=m wood boards m wide; vary=0..1 how much copies and alike pieces of a join differ (3 or more; 0: not)
+part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4, lie=(0,0,-1), color=, tip=): hair, grass, carpet or plush on all of the part, after mat() and best last. fur() alone suits the size of the part; thick= is at the root
+ lie= the way it lies, lift=0 flat..1 on end, clump= in locks, curl=, jitter= how uneven: 0..1. density=1 hides the skin (to 20). Without color= each strand has the colour of the skin under it (texture and shader too); tip= the colour at its end
+ grass: fur(length=0.05, thick=0.0015, density=0.6, lift=0.9, jitter=0.7, tip=); carpet: lift=1, curl=0.5; plush: length=0.01, lift=0.8, clump=0.8. It follows bind() and rot(). Files leave the strands out; render on the CPU
  subsurface=0..1, sss_radius=m|(r,g,b), sss_color=: light scatters inside (wax; skin, ceramic and marble have it)
- mat("windows", scale=bays/m, lit=0.5): lit office floors (glass color2, slabs color); lit=1 on another shader makes its light parts glow
+ mat("windows", scale=floors/m, bay=width in floors, lit=0.5): walls of windows with rooms behind them, floors from the foot of the part, lamps dim by day (glass color2, frames color); whole houses: building() in examples/buildings.pipe; lit=1 on another shader makes its light parts glow
+ grime=0..1 on brick, windows and shader noise (concrete): patches, rain streaks from the top, dirt at the foot. brick at scale 9: bricks 22 cm long
  mat("alpine", snow=z): grass (color), rock (color2) on steep faces, snow above z
 @scene
 light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h) area w across, h up) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, ortho=false)
@@ -47,6 +51,9 @@ light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend
 world(top=, horizon=, bottom=, color=, strength=, sun=(x,y,z), sun_strength=, sun_color=, sun_size=deg, fog=density, fog_color=, fog_height=m, glow=(r,g,b), glow_height=0.12)
  sun= points toward the sun (low z: sunset); glow= is city light near the horizon
  world(physical=haze 1..10, sun=(x,y,z)): physical sky (day, sunset, twilight); with fog=, fog_height= blue aerial haze
+snow(amount=1, size=1, wind=(x,y,z) in m/s or a number along x, gust=0..1, fog=density, drift=) falling snow in real sizes, lit by the scene, streaked by the shutter and out of focus where the lens is; 3 is a blizzard. drift= is how much blows along the ground (z=0)
+rain(amount=1, size=1, wind=, gust=, fog=, wet=0..1) also wets what faces up, with puddles. Snow that lies on things is yours to make: mat("snow", color=(0.9,0.92,0.95), subsurface=0.4, sss_radius=0.02)
+fog(density=0.02, height=m): fog that lamps, sun and glowing parts light, with halos and beams; 0.02 hides what is 200 m off. wind((x,y,z), gust=0.4): the wind for snow, rain, fog and fur. Render on the CPU
  world(hdri="f.hdr", rotation=deg, strength=): light and backdrop from an equirectangular .hdr
 render(size=(w,h), spp=32, bounces=6 (12 with glass or water), denoise=true, exposure=0, ground=true, view=iso|front|back|left|right|top, tonemap=aces|filmic|agx|none, studio=false, clamp=10, bloom=auto|0..1, round=m, lens=0..1, transparent=false, seed=, threads=)
  Without exposure=, a far too bright picture is darkened. lens: vignetting, fringes, grain. transparent: RGBA PNG without ground or sky (sky still lights). ground(color=, roughness=, shader=...) is under the lowest part; ground=false if things hang
@@ -116,6 +123,7 @@ text3d("TEXT",size=0.5,depth=0.1,lang=en): block letters A-Z 0-9 -._:&!?',/+() a
 load("file.obj|.stl",yup=): import an OBJ or STL mesh (alias import; yup turns Y-up into Z-up)
 resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, evenly spaced by point index; smooth (0 to 1) relaxes corners first
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
+nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): a curve from the first point to the last, pulled toward the others, harder by a larger weight
 inst(part,at=[...],rot=,scale=,name=): copies as parts name_0 name_1 ... (name: the part's)
 group("a/b",["part",...],pivot=(x,y,z)): GLB parent nodes a > b over the parts (a name takes its inst copies); pivot= is the node origin (hinge, joint)
 pivot("origin"|"center"|"base"|(x,y,z)): the part's node origin in a GLB; pivot("base") as a statement: the default of all parts

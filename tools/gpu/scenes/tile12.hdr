@@ -1,0 +1,5 @@
+#?RADIANCE
+FORMAT=32-bit_rle_rgbe
+
+-Y 12 +X 12
+€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€ÂE&ÍI)«="ÍH)ÝN,€zs€ÔK*ÏI)¥:!ÕK*ÊG(€zs€£: ÝN,ÁD&ÒK*ÞN,€zs€àO,¼C%ØM+ÀD&áP-€zs€¨;!ª<"°>#äQ-¿D&€zs€¶@$ÄE'»B%¹A%ÉG(€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€¯>#ÚM+ÈG(´@$¥:!€zs€åQ-§;!ØM+½C%«="€zs€ÖL*ÝN,¤: ËH(¤: €zs€¸A$ÞN,åQ-ÄE'æQ.€zs€¦;!ÊH(£: ®>"½C%€zs€¬="¤: ÝN,¶A$ãP-€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€€zs€¶@$äQ-ÅF'ÇF'¢9 €zs€ÉG(¢9 ËH(ÌH(¥:!€zs€ÁD&ÐJ)¹B%ÒJ*ÔK*€zs€¥:!ÐI)ãQ-²?#ÀD&€zs€·A$ºB%¶A$ºB%ÊG(€zs€»B%ÖL*£: ÈG(ÔK*

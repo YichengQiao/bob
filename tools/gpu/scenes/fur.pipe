@@ -1,0 +1,9 @@
+# A coat with locks, a curly one and a rug, lit by a lamp and the sun, behind glass and out of focus.
+body = sphere(0.3, segs=48, at=(0,0,0.34)) | mat("coat", color="#6b5a48", wear=0) | fur(length=0.09, clump=0.6, tip="#d8cdbb")
+head = sphere(0.17, segs=40, at=(0.02,-0.33,0.52)) | mat("coat", color="#efe9df", wear=0) | fur(length=0.03, curl=0.4)
+rug = box(1.6, 1.6, 0.02, at=(0,0,0.01)) | mat("wool", color="#7a2f2a") | fur(length=0.03, lift=1, curl=0.5, density=0.5)
+ball = sphere(0.09, segs=48, at=(0.42,-0.4,0.15)) | mat("glass")
+light("area", at=(1.5,-1.6,2.2), look=(0,0,0.3), size=0.8, power=60)
+light("sun", dir=(-0.4,0.6,-0.8), power=2)
+camera((1.1,-2.1,1.0), (0.05,-0.1,0.33), fov=26, aperture=0.01)
+render(size=(480,300), spp=64)

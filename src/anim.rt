@@ -69,6 +69,7 @@ impl Path {
         let mut p: Vec<(V3, Real)> = Vec::new();
         let mut len = rl(0.0);
         for q in &c {
+            calm();
             let d = p.last().map_or(rl(1.0), |l| q.sub(l.0).len());
             if d > rl(0.0) {
                 len = if p.is_empty() { rl(0.0) } else { len + d };
@@ -153,7 +154,6 @@ pub fn moved(r: &mut Rig, f: Place) {
 // elbow, lean; where in its cycle a front leg is when the hind leg of its side lands.
 
 /// Puts foot `k` of a skeleton with 2 or 4 down at the place `f`, as _ft in anim.txt gives it.
-#[inline(never)]
 pub fn stand(r: &mut Rig, k: usize, four: bool, [up, tip, yaw]: [Real; 3], size: Real, f: Place) {
     let zero = rl(0.0);
     let Some(i) = r.find(["foot_l", "foot_r", "hand_l", "hand_r"][k % 4], false) else { return };
@@ -239,6 +239,7 @@ impl Spring {
             tip.v = q.mul(c).sub(y.mul(n)).mul(e * wd).sub(y1.mul(a)).add(tip.pace);
             let mut x = to.add(y1).add(self.sag);
             for (o, b) in s.b.iter().enumerate() {
+                calm();
                 if b.does == 2 {
                     // Out of a capsule around the bone.
                     let p = r.posed(o, rl(0.0));
@@ -346,7 +347,6 @@ pub fn motion(rest: &Vec<V3>, now: &Vec<V3>) -> Option<Moved> {
 }
 
 impl Moved {
-    #[inline(never)]
     pub fn same(&self, o: &Moved) -> bool {
         *self == *o
     }

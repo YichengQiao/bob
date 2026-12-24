@@ -1,0 +1,6 @@
+# Keep a slice 2^-23 thick. The cylinder used to report a closed mesh
+# with only two coincident caps. The plate and pipe failed to close.
+# check: all *
+disk = cyl(1,1,segs=24) | bisect((0,0,1),-0.49999988079071045)
+plate = box(1) | bisect((0,0,1),0.49999988079071045,true)
+washer = pipe(1,0.4,1,segs=24) | bisect((0,0,1),-0.49999988079071045)

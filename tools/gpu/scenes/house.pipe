@@ -1,0 +1,183 @@
+# Modern courtyard house at golden hour: white plaster, a dark flat roof, a long glazed
+# front with warm interior light, cedar pergola, wooden deck and a raised reflecting pool.
+# By Benjamin Hornung, for his ROCm renderer.
+smooth(35)
+
+# ---------------------------------------------------------------- house shell
+_plaster = (0.93, 0.915, 0.88)
+_anth = (0.115, 0.12, 0.128)
+
+base = box(11.0, 6.8, 0.18, at=(0, 3.0, 0.09)) | bevel(vertical, 0.03, segs=2)
+  | mat("concrete", color=(0.58, 0.57, 0.55), color2=(0.46, 0.45, 0.43), roughness=0.85)
+
+_lwall = box(0.28, 6.0, 2.7, at=(-4.86, 3.0, 1.53)) | cut(box(0.6, 2.2, 1.5, at=(-4.86, 3.3, 1.75)))
+_rwall = box(0.28, 6.0, 2.7, at=(4.86, 3.0, 1.53)) | cut(box(0.6, 2.4, 1.5, at=(4.86, 3.1, 1.75)))
+_bwall = box(10.0, 0.28, 2.7, at=(0, 5.86, 1.53))
+_fleft = box(2.85, 0.28, 2.7, at=(-3.575, 0.14, 1.53))
+_fright = box(0.85, 0.28, 2.7, at=(4.575, 0.14, 1.53))
+_flintel = box(6.3, 0.28, 0.30, at=(1.0, 0.14, 2.73))
+walls = join(_lwall, [_rwall, _bwall, _fleft, _fright, _flintel]) | mat(color=_plaster, roughness=0.85)
+
+roof = box(11.8, 7.9, 0.20, at=(0, 3.0, 3.02)) | bevel(vertical, 0.03, segs=2) | mat(color=_plaster, roughness=0.8)
+fascia = box(11.84, 7.94, 0.10, at=(0, 3.0, 2.93)) | mat(color=_anth, roughness=0.42, metallic=0.55)
+
+ceil = box(9.44, 5.58, 0.04, at=(0, 3.0, 2.84)) | mat(color=_plaster, roughness=0.9)
+floor = box(9.44, 5.58, 0.02, at=(0, 3.0, 0.19))
+  | mat("walnut", color=(0.56, 0.41, 0.28), color2=(0.37, 0.25, 0.15), scale=2.4, plank=0.14, roughness=0.5)
+
+# ---------------------------------------------------------------- glazing and frames
+_front_glass = box(6.3, 0.03, 2.4, at=(1.0, 0.14, 1.38))
+_right_glass = box(0.03, 2.4, 1.5, at=(4.86, 3.1, 1.75))
+_left_glass = box(0.03, 2.2, 1.5, at=(-4.86, 3.3, 1.75))
+glass = join(_front_glass, [_right_glass, _left_glass]) | mat("glass", color=(0.93, 0.96, 0.97), roughness=0.01)
+
+_mull_x = [-0.6, 1.0, 2.6]
+_frames = [box(6.3, 0.16, 0.08, at=(1.0, 0.14, 2.56)),
+           box(6.3, 0.16, 0.08, at=(1.0, 0.14, 0.20)),
+           box(0.08, 0.16, 2.44, at=(-2.15, 0.14, 1.38)),
+           box(0.08, 0.16, 2.44, at=(4.15, 0.14, 1.38))]
+_frames = _frames + [box(0.07, 0.11, 2.4, at=(x, 0.14, 1.38)) for x in _mull_x]
+_frames = _frames + [box(0.14, 2.4, 0.07, at=(4.86, 3.1, 2.47)),
+                     box(0.14, 2.4, 0.07, at=(4.86, 3.1, 1.03)),
+                     box(0.14, 0.07, 1.5, at=(4.86, 1.93, 1.75)),
+                     box(0.14, 0.07, 1.5, at=(4.86, 4.27, 1.75)),
+                     box(0.11, 0.05, 1.5, at=(4.86, 3.1, 1.75)),
+                     box(0.14, 2.2, 0.07, at=(-4.86, 3.3, 2.47)),
+                     box(0.14, 2.2, 0.07, at=(-4.86, 3.3, 1.03)),
+                     box(0.14, 0.07, 1.5, at=(-4.86, 2.23, 1.75)),
+                     box(0.14, 0.07, 1.5, at=(-4.86, 4.37, 1.75)),
+                     box(0.11, 0.05, 1.5, at=(-4.86, 3.3, 1.75))]
+frames = join(_frames) | mat(color=_anth, roughness=0.42, metallic=0.55)
+
+# ---------------------------------------------------------------- front door
+door = box(1.05, 0.08, 2.25, at=(-3.55, 0.01, 1.305))
+  | mat("walnut", color=(0.33, 0.21, 0.14), color2=(0.2, 0.12, 0.08), scale=8, roughness=0.45)
+handle = box(0.035, 0.09, 0.55, at=(-3.10, -0.04, 1.25)) | mat("steel")
+step = box(1.8, 0.9, 0.12, at=(-3.55, -0.4, 0.06)) | bevel(vertical, 0.02, segs=2) | mat("concrete", roughness=0.85)
+sconce = box(0.14, 0.07, 0.24, at=(-2.62, -0.02, 2.02)) | mat(color=(1, 0.78, 0.5), emissive=(1, 0.78, 0.5), emission=6)
+
+# ---------------------------------------------------------------- interior
+_sideboard = box(2.4, 0.5, 0.75, at=(0.8, 5.4, 0.575))
+_vase = cyl(0.10, 0.42, z0=0.95, at=(1.4, 5.4, 0), segs=24) | bevel(top_rim, 0.03, segs=2)
+_art = box(1.2, 0.04, 0.8, at=(0.8, 5.71, 1.85))
+sideboard = join(_sideboard, [_vase]) | mat("walnut", color=(0.36, 0.23, 0.16), color2=(0.24, 0.15, 0.1), scale=6, roughness=0.45)
+_art_canvas = box(1.15, 0.02, 0.75, at=(0.8, 5.69, 1.85)) | mat(color=(0.78, 0.55, 0.34), color2=(0.22, 0.3, 0.4), shader="noise", scale=3, roughness=0.8)
+
+_sofa_seat = box(2.5, 0.95, 0.42, at=(-1.6, 4.6, 0.41))
+_sofa_back = box(2.5, 0.22, 0.46, at=(-1.6, 5.03, 0.85))
+_sofa_la = box(0.2, 0.95, 0.3, at=(-2.75, 4.6, 0.77))
+_sofa_ra = box(0.2, 0.95, 0.3, at=(-0.45, 4.6, 0.77))
+sofa = join(_sofa_seat, [_sofa_back, _sofa_la, _sofa_ra]) | mat("fabric", color=(0.6, 0.56, 0.5), roughness=0.95)
+
+_tbl_top = box(1.8, 0.9, 0.05, at=(1.6, 2.3, 0.745))
+_legs = [box(0.06, 0.06, 0.52, at=(1.6 + dx, 2.3 + dy, 0.46)) for dx in (-0.82, 0.82) for dy in (-0.37, 0.37)]
+table = join(_tbl_top, _legs) | mat("walnut", color=(0.45, 0.3, 0.2), color2=(0.3, 0.19, 0.12), scale=5.5, roughness=0.4)
+
+_pend = [sphere(0.085, at=(x, 2.3, 2.05)) for x in (1.15, 1.6, 2.05)]
+pendants = join(_pend) | mat(color=(1, 0.8, 0.55), emissive=(1, 0.8, 0.55), emission=14)
+_cords = [cyl(0.007, 0.75, z0=2.08, at=(x, 2.3, 0), segs=10) for x in (1.15, 1.6, 2.05)]
+cords = join(_cords) | mat(color=(0.1, 0.1, 0.1), roughness=0.5)
+
+_lamp_pole = cyl(0.025, 1.5, z0=0.2, at=(-3.65, 5.1, 0), segs=16)
+_lamp_base = cyl(0.18, 0.03, z0=0.2, at=(-3.65, 5.1, 0), segs=32)
+lamp_stand = join(_lamp_pole, [_lamp_base]) | mat("steel", roughness=0.3)
+lamp_shade = cyl(0.22, 0.32, z0=1.72, at=(-3.65, 5.1, 0), segs=32) | mat(color=(1, 0.74, 0.45), emissive=(1, 0.74, 0.45), emission=9)
+# a plant in the far corner
+_pot_in = cyl(0.2, 0.4, z0=0.2, at=(3.9, 4.9, 0), segs=28)
+_leaf_in = icosphere(0.55, 2) | scale(1, 1, 1.25) | move(3.9, 4.9, 1.05)
+in_pot = _pot_in | mat("concrete", roughness=0.8)
+in_plant = _leaf_in | mat("leaves", color=(0.22, 0.36, 0.16), roughness=0.85)
+
+# ---------------------------------------------------------------- deck and pergola
+_deck = box(10.4, 3.1, 0.14, at=(0, -1.95, 0.09))
+deck = _deck | mat("wood", color=(0.58, 0.43, 0.29), color2=(0.4, 0.28, 0.17), scale=2.0, plank=0.16, roughness=0.6)
+
+_post_l = box(0.14, 0.14, 2.56, at=(1.05, -3.28, 1.44))
+_post_r = box(0.14, 0.14, 2.56, at=(4.95, -3.28, 1.44))
+_beam = box(4.3, 0.16, 0.18, at=(3.0, -3.28, 2.77))
+_slat_x = [0.98 + k * 0.31 for k in range(14)]
+_slats = [box(0.055, 3.44, 0.06, at=(x, -1.73, 2.885)) for x in _slat_x]
+pergola = join(_post_l, [_post_r, _beam] + _slats) | mat("wood", color=(0.5, 0.33, 0.2), color2=(0.35, 0.22, 0.12), scale=3.2, roughness=0.65)
+
+# Two cream-cushioned sun loungers on the deck
+_lx = [-3.95, -3.05]
+_frames_l = [box(0.78, 1.5, 0.09, at=(x, -2.3, 0.30)) for x in _lx]
+_frames_l = _frames_l + [box(0.08, 0.08, 0.12, at=(x + dx, -2.3 + dy, 0.22)) for x in _lx for dx in (-0.32, 0.32) for dy in (-0.64, 0.64)]
+lounger_frames = join(_frames_l) | mat("wood", color=(0.5, 0.33, 0.2), color2=(0.35, 0.22, 0.12), scale=3.2, roughness=0.65)
+_cush = [box(0.72, 1.36, 0.11, at=(x, -2.34, 0.40)) for x in _lx]
+_cush = _cush + [box(0.72, 0.11, 0.6, at=(x, -1.68, 0.72)) | rot(-24, 0, 0, origin=(x, -1.68, 0.42)) for x in _lx]
+lounger_cushions = join(_cush) | mat("fabric", color=(0.87, 0.83, 0.75), roughness=0.95)
+
+# Outdoor table and benches under the pergola
+_tbl2 = box(1.7, 0.85, 0.06, at=(3.05, -1.9, 0.80))
+_legs2 = [box(0.07, 0.07, 0.61, at=(3.05 + dx, -1.9 + dy, 0.465)) for dx in (-0.75, 0.75) for dy in (-0.33, 0.33)]
+_bench_a = box(1.5, 0.32, 0.05, at=(3.05, -2.62, 0.625))
+_bench_b = box(1.5, 0.32, 0.05, at=(3.05, -1.18, 0.625))
+_bench_legs = [box(0.07, 0.3, 0.44, at=(3.05 + dx, y, 0.38)) for dx in (-0.6, 0.6) for y in (-2.62, -1.18)]
+outdoor_set = join(_tbl2, _legs2 + [_bench_a, _bench_b] + _bench_legs) | mat("wood", color=(0.5, 0.33, 0.2), color2=(0.35, 0.22, 0.12), scale=3.2, roughness=0.65)
+
+# ---------------------------------------------------------------- reflecting pool
+_basin = box(4.2, 2.1, 0.30, at=(2.7, -4.95, 0.15)) | bevel(vertical, 0.04, segs=2)
+_basin = _basin | cut(box(3.7, 1.6, 0.5, at=(2.7, -4.95, 0.45)))
+basin = _basin | mat("concrete", color=(0.52, 0.51, 0.49), color2=(0.42, 0.41, 0.4), roughness=0.8)
+water = box(3.66, 1.56, 0.02, at=(2.7, -4.95, 0.27))
+  | mat("water", color=(0.5, 0.72, 0.78), depth=1.4, shader="ripple", scale=2.6, bump=8)
+
+# ---------------------------------------------------------------- garden
+_stone_at = [(-8.0, -6.7, 10), (-7.2, -5.9, -8), (-6.35, -5.15, 14), (-5.55, -4.5, -9),
+             (-4.8, -3.95, 6)]
+_stones = [box(0.85, 0.55, 0.1, at=(x, y, 0.05)) | bevel(vertical, 0.05, segs=3) | rot(0, 0, a) for x, y, a in _stone_at]
+stones = join(_stones) | mat("stone", color=(0.62, 0.6, 0.57), roughness=0.88)
+
+# Tree A, left of the house
+_trunk_a = cyl(0.17, 3.15, z0=0, at=(-7.9, 2.0, 0), segs=16)
+trunk_a = _trunk_a | mat(color=(0.33, 0.26, 0.2), roughness=0.95, shader="noise", scale=5, bump=0.3)
+_can_a = [icosphere(1.0, 3) | scale(1.35, 1.2, 0.95) | move(-7.9, 2.0, 3.95),
+          icosphere(1.0, 3) | scale(0.98, 0.9, 0.78) | move(-8.9, 2.25, 3.45),
+          icosphere(1.0, 3) | scale(0.98, 0.95, 0.82) | move(-6.9, 1.8, 3.5),
+          icosphere(1.0, 3) | scale(0.85, 0.8, 0.72) | move(-8.1, 1.45, 4.55),
+          icosphere(1.0, 3) | scale(0.9, 0.82, 0.7) | move(-7.7, 2.95, 3.7),
+          icosphere(1.0, 3) | scale(0.82, 0.78, 0.65) | move(-7.2, 2.7, 4.15)]
+canopy_a = join(_can_a) | mat("leaves", color=(0.27, 0.39, 0.17), roughness=0.88)
+_can_a2 = [icosphere(1.0, 3) | scale(0.95, 0.88, 0.7) | move(-8.55, 1.65, 4.3),
+           icosphere(1.0, 3) | scale(0.82, 0.78, 0.66) | move(-7.35, 2.4, 4.35)]
+canopy_a2 = join(_can_a2) | mat("leaves", color=(0.36, 0.47, 0.2), roughness=0.88)
+
+# Tree B, behind the left corner
+_trunk_b = cyl(0.13, 3.0, z0=0, at=(-6.6, 6.2, 0), segs=14)
+trunk_b = _trunk_b | mat(color=(0.33, 0.26, 0.2), roughness=0.95, shader="noise", scale=5, bump=0.3)
+_can_b = [icosphere(1.0, 3) | scale(1.35, 1.3, 1.05) | move(-6.6, 6.2, 3.95),
+          icosphere(1.0, 3) | scale(1.0, 0.95, 0.85) | move(-7.6, 6.5, 3.5),
+          icosphere(1.0, 3) | scale(0.95, 0.9, 0.8) | move(-5.7, 6.0, 3.6),
+          icosphere(1.0, 3) | scale(0.9, 0.85, 0.75) | move(-6.3, 6.8, 4.5)]
+canopy_b = join(_can_b) | mat("leaves", color=(0.3, 0.42, 0.18), roughness=0.88)
+
+# Tree C, right rear
+_trunk_c = cyl(0.12, 3.1, z0=0, at=(8.3, 7.2, 0), segs=14)
+trunk_c = _trunk_c | mat(color=(0.33, 0.26, 0.2), roughness=0.95, shader="noise", scale=5, bump=0.3)
+_can_c = [icosphere(1.0, 3) | scale(1.3, 1.25, 1.0) | move(8.3, 7.2, 4.25),
+          icosphere(1.0, 3) | scale(1.0, 0.95, 0.85) | move(7.3, 7.5, 3.8),
+          icosphere(1.0, 3) | scale(0.95, 0.9, 0.8) | move(9.3, 7.0, 3.9),
+          icosphere(1.0, 3) | scale(0.9, 0.85, 0.75) | move(8.5, 7.8, 4.8)]
+canopy_c = join(_can_c) | mat("leaves", color=(0.28, 0.4, 0.17), roughness=0.88)
+
+# Low shrubs by the front wall and two potted plants on the deck
+_shrubs = [icosphere(1.0, 2) | scale(0.45, 0.42, 0.36) | move(-4.62, -0.6, 0.32),
+           icosphere(1.0, 2) | scale(0.32, 0.3, 0.26) | move(-4.08, -0.68, 0.24),
+           icosphere(1.0, 2) | scale(0.4, 0.4, 0.34) | move(5.55, -0.5, 0.3),
+           icosphere(1.0, 2) | scale(0.3, 0.28, 0.24) | move(6.15, -0.35, 0.22)]
+shrubs = join(_shrubs) | mat("leaves", color=(0.2, 0.34, 0.15), roughness=0.9)
+
+_pot1 = cyl(0.28, 0.52, z0=0.16, at=(-4.65, -2.85, 0), segs=32) | bevel(top_rim, 0.03, segs=2)
+pot1 = _pot1 | mat("concrete", color=(0.42, 0.41, 0.39), roughness=0.85)
+_bush1 = icosphere(1.0, 2) | scale(0.42, 0.42, 0.5) | move(-4.65, -2.85, 1.05) | mat("leaves", color=(0.24, 0.38, 0.16), roughness=0.88)
+_pot2 = cyl(0.24, 0.44, z0=0.16, at=(-2.55, -1.0, 0), segs=32) | bevel(top_rim, 0.03, segs=2)
+pot2 = _pot2 | mat("concrete", color=(0.42, 0.41, 0.39), roughness=0.85)
+_bush2 = icosphere(1.0, 2) | scale(0.36, 0.36, 0.44) | move(-2.55, -1.0, 0.93) | mat("leaves", color=(0.3, 0.44, 0.18), roughness=0.88)
+
+# ---------------------------------------------------------------- light, sky, camera
+ground(color=(0.3, 0.38, 0.18), color2=(0.17, 0.24, 0.11), shader="noise", scale=1.1, roughness=0.95)
+world(physical=2.2, sun=(-0.68, -0.44, 0.32), sun_strength=3.2, fog=0.0012, fog_height=18)
+light("area", at=(0.6, 3.0, 2.79), dir=(0, 0, -1), power=120, size=(2.6, 1.8), color=(1, 0.78, 0.55))
+camera((-11.6, -11.0, 2.6), (0.2, 1.8, 1.5), fov=37)
+render(size=(1280, 720), spp=128, bounces=8, lens=0.15, tonemap="agx", exposure=0.25)

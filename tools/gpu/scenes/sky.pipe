@@ -1,0 +1,8 @@
+# Wood, bricks, marble and lit windows under a physical sky with haze, through a lens in focus on the brick.
+floor1 = box(6,3,0.05,z0=0) | mat("wood", plank=0.14)
+wall = box(1.2,0.3,1,at=(-1,0.6,0.55)) | mat(shader="brick", color=(0.55,0.2,0.12), color2=(0.7,0.68,0.62), scale=6, bump=1)
+block = box(0.6,0.6,0.6,at=(0.2,0,0.35)) | mat("marble")
+tower = box(0.7,0.7,1.6,at=(1.4,0.8,0.85)) | mat("windows", scale=8, lit=0.6, emissive=(1,0.9,0.7), emission=2)
+world(physical=3, sun=(0.6,-0.5,0.35), fog=0.02, fog_height=3)
+camera((1.2,-4.2,1.3), (0,0.4,0.5), fov=36, aperture=0.06, focus=4.6)
+render(size=(640,360), spp=64)

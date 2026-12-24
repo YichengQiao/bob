@@ -48,7 +48,6 @@ impl Quat {
     }
 
     /// The motion that turns by this and takes point `p` to `to`.
-    #[inline(never)]
     fn taking(self, p: V3, to: V3) -> Motion {
         Motion { q: self, by: to.sub(self.turn(p)) }
     }
@@ -150,18 +149,12 @@ impl Clone for Rig {
 /// The most bones of one skeleton: with their half bones, their numbers fit a byte.
 pub const MOST: usize = 120;
 
-/// Whether `n` is `w` or, with `other`, the `x_r` to `w`'s `x_l`.
-#[inline(never)]
-fn same(n: &str, w: &str, other: bool) -> bool {
-    let k = w.len().minus(if other && w.ends_with("_l") { 1 } else { 0 });
-    n.len() == w.len() && is(n.span(0, k), w.span(0, k)) && (k == w.len() || n.ends_with('r'))
-}
-
 impl Rig {
     /// The number of the bone called `w` (or of its other side).
     #[inline(never)]
     pub fn find(&self, w: &str, other: bool) -> Option<usize> {
-        self.names.split_whitespace().position(|n| same(n, w, other))
+        let k = if other && w.ends_with("_l") { which(&cat!(w.span(0, w.len().minus(1)), 'r'), &self.names) } else { which(w, &self.names) };
+        if k < usize::MAX { Some(k) } else { None }
     }
 
     #[inline(never)]
@@ -180,7 +173,6 @@ impl Rig {
     }
 
     /// Adds a bone, or changes bone `i`.
-    #[inline(never)]
     pub fn set(&mut self, i: usize, head: V3, tail: V3, up: usize) {
         let b = Bone { head, tail, up, q: Quat::one(), mv: V3::zero(), on: true, motion: Motion::NONE, half: Motion::NONE };
         if i < self.bones.len() { *self.get_mut(i) = b } else { self.bones.put(b) }
@@ -207,6 +199,7 @@ impl Rig {
     pub fn shift(&mut self, p: V3) {
         let up = self.base();
         for b in self.bones.iter_mut() {
+            calm();
             if b.up == up {
                 b.mv = b.mv.add(p);
             }
@@ -217,7 +210,7 @@ impl Rig {
     #[inline(never)]
     pub fn alias(&self, i: usize) -> String {
         let n = self.name(i);
-        let side = which(n.span(n.len().saturating_sub(2), n.len()), "_l _r");
+        let side = which(n.get(n.len().saturating_sub(2)..).unwrap_or(""), "_l _r");
         let stem = if side < 2 { n.span(0, n.len().minus(2)) } else { n };
         let k = which(stem, ALIASES[0]);
         if k == usize::MAX || self.like == 0 {
@@ -286,7 +279,6 @@ impl Rig {
     }
 
     /// Moves the end of bone `i` to `to`: by a turn that way or, with `slide`, by a shift.
-    #[inline(never)]
     pub fn aim(&mut self, i: usize, to: V3, slide: bool) {
         let (h, t) = (self.posed(i, rl(0.0)), self.posed(i, rl(1.0)));
         let up = self.get(i).up;
@@ -400,7 +392,6 @@ pub struct Bind {
 }
 
 /// `h` with a skeleton mixed in: its shape and which bones are on, or with `posed` also its pose.
-#[inline(never)]
 pub fn key(rig: &Value, h: u64, posed: bool) -> u64 {
     let mut h = h;
     if let Value::Rig(r) = rig {
@@ -455,6 +446,7 @@ mod heat {
                 *o = r.bent(rig);
             }
             for b in rig.bones.iter_mut() {
+                calm();
                 b.on = true;
             }
         }
@@ -465,7 +457,6 @@ mod heat {
 
     /// Bends `m`, a coarser form of the rest shape that `b` is for, as `b` was. Each vertex takes the
     /// weights of the one in `from`.
-    #[inline(never)]
     pub fn rebind(m: &mut Mesh, b: &Bind, from: &Vec<u32>) {
         m.hold();
         let mut rest = room(from.len());
@@ -528,7 +519,6 @@ mod heat {
         }
 
         /// What a bone and its parent share goes to the half bone between them, parents first.
-        #[inline(never)]
         fn halve(&mut self, rig: &Rig) {
             let n = rig.bones.len();
             let mut i = 0;
@@ -557,7 +547,6 @@ mod heat {
     /// steady state of heat that each vertex's bone feeds in, the more the nearer it is, and that
     /// spreads along the surface (Baran and Popovic 2007). So blends are about as wide as the limb is
     /// thick, however fine the mesh, and never cross the air between two limbs.
-    #[inline(never)]
     pub fn weights(m: &Mesh, rig: &Rig) -> Vec<Rest> {
         let mut v = filled(m.verts.len(), Rest { p: V3::zero(), n: V3::zero(), own: (0, rl(0.0)), hot: false, s: NONE });
         // Normals, the enclosed volume (to tell inside out meshes) and, for each corner of a face,
@@ -565,6 +554,7 @@ mod heat {
         let mut near = lists(v.len());
         let mut vol = rl(0.0);
         for f in &m.faces {
+            calm();
             let p0 = *m.verts.at(*f.at(0) as usize);
             let (mut a, mut e) = (V3::zero(), V3::zero());
             for i in f {
@@ -596,6 +586,7 @@ mod heat {
         let mut heat = filled(rig.bones.len(), rl(0.0));
         let mut round = 0;
         while round < 400 {
+            calm();
             let mut calm = true;
             let mut i = v.len();
             while i > 0 {
@@ -636,7 +627,6 @@ mod heat {
         }
 
         /// Gives the vertex to the bone it is nearest to; `face` is the head.
-        #[inline(never)]
         fn owned(&mut self, rig: &Rig, face: usize) {
             let mut best = (0, rl(1e300), rl(1.0));
             let mut i = 0;
@@ -681,6 +671,7 @@ mod heat {
     fn islands(v: &mut Vec<Rest>, near: &Vec<Vec<u32>>, bones: usize) {
         let mut best = filled(bones, rl(1e300));
         for r in v.iter() {
+            calm();
             let b = best.at_mut(r.own.0 as usize);
             *b = fmin(*b, r.own.1);
         }
@@ -746,6 +737,7 @@ mod heat {
         r.hot = false;
         if moved {
             for j in near {
+                calm();
                 v.at_mut(*j as usize).hot = true;
             }
         }

@@ -1,6 +1,7 @@
 // Small linear-algebra kit: 3-vectors and 4x4 affine transforms.
 
 pub use crate::real::{rl, Real};
+use std::simd::u32x8;
 use crate::conv::{Shift, Strict, ToF64, ToI64, ToU32, ToUsize};
 use crate::at::{Span, SpanMut, StrSpan, At, AtMut};
 
@@ -59,6 +60,11 @@ impl V3 {
     }
     pub fn len(self) -> Real {
         self.len2().sqrt()
+    }
+    /// How far `self` is from `o`, by a call.
+    #[inline(never)]
+    pub fn to(self, o: V3) -> Real {
+        self.sub(o).len()
     }
     /// The unit vector along `self` (z when it is too short to have a direction). Out of line:
     /// inlined, it costs some 60 bytes at each of its many calls.
@@ -165,17 +171,14 @@ impl Mat {
     pub fn scale(s: V3) -> Mat {
         Mat { m: [s.x, O, O, O, O, s.y, O, O, O, O, s.z, O] }
     }
-    #[inline(never)]
     pub fn rot_x(a: Real) -> Mat {
         let (s, c) = sin_cos(a);
         Mat { m: [I, O, O, O, O, c, -s, O, O, s, c, O] }
     }
-    #[inline(never)]
     pub fn rot_y(a: Real) -> Mat {
         let (s, c) = sin_cos(a);
         Mat { m: [c, O, s, O, O, I, O, O, -s, O, c, O] }
     }
-    #[inline(never)]
     pub fn rot_z(a: Real) -> Mat {
         let (s, c) = sin_cos(a);
         Mat { m: [c, -s, O, O, s, c, O, O, O, O, I, O] }
@@ -240,10 +243,11 @@ pub struct Rng {
     key: u32,
     idx: u32,
     dim: u32,
-    nxt: u32,
     /// Per pair of dimensions, the pixel's scrambles (which don't depend on the sample): the
-    /// index shuffle, then the seeds of the first and second point.
-    seeds: [(u32, u32, u32); 12],
+    /// index shuffle, then the seeds of the first and second point. In lanes, for two rounds.
+    seeds: [[u32x8; 3]; 2],
+    /// The points of this round, first and second, with their bytes swapped.
+    now: [[u32; 8]; 2],
 }
 
 const LD: u32 = 24;
@@ -260,32 +264,39 @@ pub fn hash32(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
-/// Laine-Karras hash of v + seed: with bits reversed around it, a nested uniform (Owen)
-/// scramble in base 2.
+/// Laine-Karras hash of v + seed, with the bits of each byte reversed after it: when all bits are reversed
+/// around it, a nested uniform (Owen) scramble in base 2.
 #[inline(always)]
-fn lk(v: u32, seed: u32) -> u32 {
-    let mut v = v.wrapping_add(seed);
-    v ^= v.wrapping_mul(0x6c50_b47c);
-    v ^= v.wrapping_mul(0xb82f_1e52);
-    v ^= v.wrapping_mul(0xc7af_e638);
-    v ^ v.wrapping_mul(0x8d22_f6e6)
+fn lk(v: u32x8, seed: u32x8) -> u32x8 {
+    let mut v = v + seed;
+    v ^= v * u32x8::splat(0x6c50_b47c);
+    v ^= v * u32x8::splat(0xb82f_1e52);
+    v ^= v * u32x8::splat(0xc7af_e638);
+    v ^= v * u32x8::splat(0x8d22_f6e6);
+    let swap = |v: u32x8, n: u32, m: u32| (v & u32x8::splat(m)) << u32x8::splat(n) | v >> u32x8::splat(n) & u32x8::splat(m);
+    swap(swap(swap(v, 1, 0x5555_5555), 2, 0x3333_3333), 4, 0x0f0f_0f0f)
 }
 
-/// The scrambles of pixel `key` for dimensions d and d + 1.
-#[inline(never)]
-fn seeds(key: u32, d: u32) -> (u32, u32, u32) {
-    let ps = hash32(key ^ hash32(d));
-    (ps, hash32(ps), hash32(ps ^ 0x5bd1_e995))
+/// `hash32` in lanes.
+#[inline(always)]
+fn hashes(mut x: u32x8) -> u32x8 {
+    let by = |n: u32| u32x8::splat(n);
+    x ^= x >> by(16);
+    x *= by(0x7feb_352d);
+    x ^= x >> by(15);
+    x *= by(0x846c_a68b);
+    x ^ x >> by(16)
 }
 
 impl Rng {
     #[inline(never)]
     pub fn new(seed: u64, stream: u64) -> Rng {
-        let mut r = Rng { state: 0, inc: (stream << 1) | 1, key: ((seed ^ (seed >> 32)) & 0xffff_ffff) as u32, idx: 0, dim: LD, nxt: 0, seeds: [(0, 0, 0); 12] };
-        let mut p = 0;
-        while p < 12 {
-            r.seeds[p] = seeds(r.key, (p as u32) * 2);
-            p = p.up();
+        let mut r = Rng { state: 0, inc: (stream << 1) | 1, key: ((seed ^ (seed >> 32)) & 0xffff_ffff) as u32, idx: 0, dim: LD, seeds: [[u32x8::splat(0); 3]; 2], now: [[0; 8]; 2] };
+        let mut d = u32x8::from_array([0, 2, 4, 6, 8, 10, 12, 14]);
+        for q in &mut r.seeds {
+            let ps = hashes(u32x8::splat(r.key) ^ hashes(d));
+            *q = [ps, hashes(ps), hashes(ps ^ u32x8::splat(0x5bd1_e995))];
+            d += u32x8::splat(16);
         }
         r.next_u32();
         r.state = r.state.wrapping_add(seed);
@@ -308,28 +319,28 @@ impl Rng {
         self.idx = rev32(i);
         self.dim = 0;
     }
+    /// The points of the next 16 dimensions: many paths use most of the first.
+    #[inline(never)]
+    fn round(&mut self, k: usize) {
+        let [ps, s1, s2] = self.seeds[k % 2];
+        let up = |y: u32x8, n: u32, m: u32| y ^ y >> u32x8::splat(n) & u32x8::splat(m);
+        // Shuffle the sample index per pixel and pair, then scramble both points.
+        let z = lk(u32x8::splat(self.idx), ps);
+        let z = u32x8::from_array(z.to_array().map(u32::swap_bytes));
+        // Second Sobol dimension (Pascal matrix): bit k of the reversed result is the
+        // XOR of index bits j with k a subset of j, a superset transform over 5 bits.
+        let y = up(up(up(up(up(z, 1, 0x5555_5555), 2, 0x3333_3333), 4, 0x0f0f_0f0f), 8, 0x00ff_00ff), 16, !0);
+        self.now = [lk(z, s1).to_array(), lk(y, s2).to_array()];
+    }
     #[inline(never)]
     pub fn f(&mut self) -> Real {
-        let d = self.dim;
-        let u = if d < LD {
-            self.dim = d + 1;
-            if d & 1 == 1 {
-                self.nxt
-            } else {
-                // Shuffle the sample index per pixel and pair, then scramble both points.
-                let (ps, s1, s2) = (*self.seeds.at((d / 2) as usize));
-                let z = rev32(lk(self.idx, ps));
-                // Second Sobol dimension (Pascal matrix): bit k of the reversed result is the
-                // XOR of index bits j with k a subset of j, a superset transform over 5 bits.
-                let mut y = z;
-                y ^= (y >> 1) & 0x5555_5555;
-                y ^= (y >> 2) & 0x3333_3333;
-                y ^= (y >> 4) & 0x0f0f_0f0f;
-                y ^= (y >> 8) & 0x00ff_00ff;
-                y ^= y >> 16;
-                self.nxt = rev32(lk(y, s2));
-                rev32(lk(z, s1))
+        let d = self.dim as usize;
+        let u = if d < LD as usize {
+            if d % 16 == 0 {
+                self.round(d / 16);
             }
+            self.dim = self.dim.wrapping_add(1);
+            self.now[d % 2][d / 2 % 8].swap_bytes()
         } else {
             self.next_u32()
         };
@@ -416,7 +427,7 @@ pub fn filled<T: Copy>(n: usize, v: T) -> Vec<T> {
 pub fn lists(n: usize) -> Vec<Vec<u32>> {
     let mut out = room(n);
     while out.len() < n {
-        out.push(Vec::new());
+        out.put(Vec::new());
     }
     out
 }
@@ -437,19 +448,88 @@ pub fn iota32(n: u32) -> Vec<u32> {
     let mut v = room(n as usize);
     let mut i = 0;
     while i < n {
-        v.push(i);
+        v.put(i);
         i = i.up();
     }
     v
 }
 
-/// Stable sort permutation: the indices of `keys` in ascending key order.
-/// Insertion sort for short lists, LSD radix sort (skipping constant bytes)
-/// otherwise; no generic sort instantiations, which keeps the binary small.
+/// The bits in which some of `keys` differ, as ranges (first, count): those of the low half of the
+/// keys and those of the high half.
+#[inline(never)]
+fn varying(keys: &Vec<u64>) -> [(u32, u32); 2] {
+    let first = (*keys.at(0));
+    let mut diff = 0u64;
+    for k in keys {
+        diff |= *k ^ first;
+    }
+    let range = |d: u64, from: u32| if d == 0 { (0, 0) } else { (from.plus(d.trailing_zeros()), 64u32.minus(d.leading_zeros()).minus(d.trailing_zeros())) };
+    [range(diff & 0xffff_ffff, 0), range(diff >> 32, 32)]
+}
+
+/// Sorts `v` by the `bits` bits of each key from bit `from` up, a digit at a time from the lowest
+/// (LSD radix sort). Equal ones keep their order. `t` is as long as `v`; what is in it is lost.
+#[inline(never)]
+fn radix(v: &mut Vec<u64>, t: &mut Vec<u64>, mut from: u32, bits: u32) {
+    // There are about as many digits as keys, at most 14 bits of them.
+    let most = 64u32.minus((v.len() as u64).leading_zeros()).min(14).max(1);
+    let mut left = bits.plus(most).minus(1).over(most);
+    let end = from.plus(bits);
+    while left > 0 {
+        let width = end.minus(from).plus(left).minus(1).over(left);
+        let size = 1usize.lsh(width);
+        let mask = size.minus(1);
+        let sh = from & 63;
+        let mut count = filled32(size, 0);
+        for k in v.iter() {
+            let d = (*k >> sh) as usize & mask;
+            (*count.at_mut(d)) = (*count.at(d)).plus(1);
+        }
+        let mut sum = 0;
+        for c in count.iter_mut() {
+            let n = *c;
+            *c = sum;
+            sum = sum.plus(n);
+        }
+        for k in v.iter() {
+            let p = count.at_mut((*k >> sh) as usize & mask);
+            (*t.at_mut(*p as usize)) = *k;
+            *p = (*p).plus(1);
+        }
+        discard(count);
+        std::mem::swap(v, t);
+        from = from.plus(width);
+        left = left.minus(1);
+    }
+}
+
+/// Sorts `idx` by the `bits` bits of its keys from bit s0 up; with `both`, those from bit `low` of
+/// them up are the bits of the key from bit s1 up.
+#[inline(never)]
+fn order_by(keys: &Vec<u64>, (s0, bits): (u32, u32), (s1, low): (u32, u32), both: bool, idx: &mut Vec<usize>, v: &mut Vec<u64>, t: &mut Vec<u64>) {
+    let mask = 1u64.lsh(low).minus(1);
+    let mut j = 0;
+    while j < idx.len() {
+        let i = *idx.at(j);
+        let k = *keys.at(i);
+        let high = if both { k >> (s1 & 63) << (low & 63) } else { 0 };
+        *v.at_mut(j) = (high | k >> (s0 & 63) & mask) << 32 | i as u64;
+        j = j.plus(1);
+    }
+    radix(v, t, 32, bits);
+    idx.clear();
+    for x in v.iter() {
+        idx.put((*x & 0xffff_ffff) as usize);
+    }
+}
+
+/// Stable sort permutation: the indices of `keys` in ascending key order. Insertion sort for short
+/// lists, a radix sort otherwise; no generic sort instantiations, which keeps the binary small.
+#[inline(never)]
 pub fn sort_order(keys: &Vec<u64>) -> Vec<usize> {
     let n = keys.len();
     let mut idx = iota(n);
-    if n <= 24 {
+    if n <= 32 {
         let mut i = 1;
         while i < n {
             let x = (*idx.at(i));
@@ -464,60 +544,26 @@ pub fn sort_order(keys: &Vec<u64>) -> Vec<usize> {
         }
         return idx;
     }
-    let mut diff = 0u64;
-    for k in keys {
-        diff |= *k ^ keys[0];
+    // The bits that vary with the index below them. If those are more than 32, first the low half of
+    // the keys, then the high half.
+    let mut v: Vec<u64> = keys.clone();
+    let mut t: Vec<u64> = keys.clone();
+    let [(s0, b0), (s1, b1)] = varying(keys);
+    let one = b0.plus(b1) <= 32;
+    order_by(keys, (s0, if one { b0.plus(b1) } else { b0 }), (s1, b0), one, &mut idx, &mut v, &mut t);
+    if !one {
+        order_by(keys, (s1, b1), (0, 32), false, &mut idx, &mut v, &mut t);
     }
-    let mut kk: Vec<u64> = keys.clone();
-    // Each pass writes all of kt: a copy serves as well as zeros, and shares the clone above.
-    let mut kt: Vec<u64> = keys.clone();
-    let mut it: Vec<usize> = idx.clone();
-    let mut count = [0usize; 256];
-    let mut sh = 0u32;
-    while sh < 64 {
-        if (diff >> sh) & 255 != 0 {
-            let mut c = 0;
-            while c < 256 {
-                count[c] = 0;
-                c += 1;
-            }
-            for k in &kk {
-                count[((*k >> sh) & 255) as usize] = count[((*k >> sh) & 255) as usize].plus(1);
-            }
-            let mut sum = 0;
-            let mut c = 0;
-            while c < 256 {
-                let t = count[c];
-                count[c] = sum;
-                sum = sum.plus(t);
-                c += 1;
-            }
-            let mut i = 0;
-            while i < n {
-                let k = (*kk.at(i));
-                let d = ((k >> sh) & 255) as usize;
-                let p = count[d];
-                count[d] = p.plus(1);
-                (*kt.at_mut(p)) = k;
-                (*it.at_mut(p)) = (*idx.at(i));
-                i += 1;
-            }
-            std::mem::swap(&mut kk, &mut kt);
-            std::mem::swap(&mut idx, &mut it);
-        }
-        sh += 8;
-    }
-    discard(kk);
-    discard(kt);
+    discard(v);
+    discard(t);
     idx
 }
 
-/// Sorts u64 keys ascending in place: insertion sort for short lists, LSD
-/// radix sort (skipping constant bytes) otherwise, as in sort_order.
+/// Sorts u64 keys ascending in place: insertion sort for short lists, a radix sort otherwise.
 #[inline(never)]
 pub fn sort_keys(v: &mut Vec<u64>) {
     let n = v.len();
-    if n <= 24 {
+    if n <= 32 {
         let mut i = 1;
         while i < n {
             let x = (*v.at(i));
@@ -531,59 +577,29 @@ pub fn sort_keys(v: &mut Vec<u64>) {
         }
         return;
     }
-    let first = (*v.at(0));
-    let mut diff = 0u64;
-    for k in v.iter() {
-        diff |= *k ^ first;
+    // Each pass writes all of t, so a copy does instead of zeros (no second vec! instance).
+    let mut t: Vec<u64> = v.clone();
+    for (from, bits) in varying(v) {
+        radix(v, &mut t, from, bits);
     }
-    // Each pass writes all of kt, so a copy does instead of zeros (no second vec! instance).
-    let mut kt: Vec<u64> = v.clone();
-    let mut count = [0usize; 256];
-    let mut sh = 0u32;
-    while sh < 64 {
-        if (diff >> sh) & 255 != 0 {
-            let mut c = 0;
-            while c < 256 {
-                count[c] = 0;
-                c += 1;
-            }
-            for k in v.iter() {
-                count[((*k >> sh) & 255) as usize] = count[((*k >> sh) & 255) as usize].plus(1);
-            }
-            let mut sum = 0;
-            let mut c = 0;
-            while c < 256 {
-                let t = count[c];
-                count[c] = sum;
-                sum = sum.plus(t);
-                c += 1;
-            }
-            for k in v.iter() {
-                let d = ((*k >> sh) & 255) as usize;
-                let p = count[d];
-                count[d] = p.plus(1);
-                (*kt.at_mut(p)) = *k;
-            }
-            std::mem::swap(v, &mut kt);
-        }
-        sh += 8;
-    }
-    discard(kt);
+    discard(t);
 }
 
 /// Sort and dedup u64 keys in place.
 #[inline(never)]
 pub fn sort_dedup(v: &mut Vec<u64>) {
-    let ord = sort_order(v);
-    let mut w: Vec<u64> = room(v.len());
-    for i in &ord {
-        let k = (*v.at(*i));
-        if w.is_empty() || *w.last().unwrap() != k {
-            w.push(k);
+    sort_keys(v);
+    let mut n = 0usize;
+    let mut i = 0;
+    while i < v.len() {
+        let k = (*v.at(i));
+        if n == 0 || (*v.at(n.minus(1))) != k {
+            (*v.at_mut(n)) = k;
+            n = n.plus(1);
         }
+        i += 1;
     }
-    discard(ord);
-    *v = w;
+    v.truncate(n);
 }
 
 /// Sort and dedup small u32 lists (insertion sort; falls back for long ones).
@@ -615,3 +631,7 @@ pub fn sort_dedup_u32(v: &mut Vec<u32>) {
     }
     v.dedup();
 }
+
+/// Does nothing, by a call: a loop with it is not unrolled or widened.
+#[inline(never)]
+pub fn calm() {}

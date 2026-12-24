@@ -1,0 +1,7 @@
+# Clear things that stand on the ground: their undersides lie in its plane.
+pool = box(1.6,1.2,0.2,at=(-0.7,0,0.1)) | mat("water")
+block = box(0.6,0.6,0.6,at=(0.8,0.3,0.3)) | mat("glass")
+cup = cyl(0.25,0.5,at=(0.3,-0.9,0.25),segs=24) | mat("glass", roughness=0.2, color=(0.6,0.9,0.7))
+world(physical=1, sun=(-0.7,0.4,0.5))
+camera((0,-4.2,1.6), (0,0,0), fov=36)
+render(size=(640,360), spp=64)

@@ -1,0 +1,7 @@
+# handmade case: holes_in_line; plates with rectangular holes that have corners in line, each with a next step that fails if the pieces of the flat side overlap or leave a gap (1.1.1 stopped at the bisect and at the inset, left the tray solid and the slot open)
+# check: all *
+half = box(1, 1, 0.1) | cut([box(0.1, 0.1, 1, at=(0.4, 0.3, 0)), box(0.2, 0.2, 1, at=(-0.3, 0.3, 0))]) | bisect(offset=0.01)
+lip = box(8, 8, 1) | cut(box(1, 1, 2), at=[(2*i - 2, 2*j - 2, 0) for i in range(3) for j in range(3)]) | inset(top, 0.1)
+_p = box(0.8, 0.5, 0.1) | cut([box(0.4, 0.1, 1, at=(0, 0.1, 0)), box(0.1, 0.1, 1, at=(0.3, -0.15, 0)), box(0.1, 0.1, 1, at=(0, -0.05, 0))])
+tray = _p | shell(0.01)
+slot = _p | cut(box(0.05, 0.05, 1, at=(0.02, 0.01, 0)))

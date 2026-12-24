@@ -1,28 +1,58 @@
 # Publishes a GitHub release whenever the binary in dist/ changes on main, so
 # `releases/latest/download/bob-linux-x86_64` always serves the current build.
+#
+# The Linux file comes first and waits for nothing. Then the programs for Windows and macOS and bob-gpu are built from
+# the same sources and tested on machines of their own. A program goes on the release only if all of its tests pass;
+# one that fails stops none of the others, and the installers use their fallbacks where there is none.
+#
+# To do that second part again for a release that exists, start this by hand (Actions > release > Run workflow) with
+# its tag, and with `replace` if the Linux file of dist/ is to take the place of the one there. The sources are those
+# of the branch it is started on, so a fix needs no new version. To stop waiting for a machine, cancel the run: what
+# has passed until then still goes on the release.
 name: release
 on:
   push:
     branches: [main]
     paths: ["dist/bob-linux-x86_64"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of a release (v1.2.1) that gets its other programs again. Empty: release dist/"
+        default: ""
+      replace:
+        description: "Also put the Linux file of dist/ in place of the one on that release"
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+  GH_REPO: ${{ github.repository }}
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      new: ${{ steps.publish.outputs.new }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Check the binary
+        if: inputs.tag == '' || inputs.replace
         run: |
           cd dist
           sha256sum -c SHA256SUMS
           chmod +x bob-linux-x86_64
           ./bob-linux-x86_64 version
           echo 'b = box(1, 1, 1)' | ./bob-linux-x86_64 eval --json - | grep -q '"watertight":true'
+          BOB=bob-linux-x86_64 python3 ../tools/strip/test_strip.py -v
       - name: Publish
+        id: publish
+        if: inputs.tag == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -31,15 +61,68 @@ jobs:
           ver=$(dist/bob-linux-x86_64 version | awk '{print $2}')
           tag="v$ver"
           if gh release view "$tag" >/dev/null 2>&1; then
+            # A run that is started again finds its own release, with this very file.
+            if gh release download "$tag" -p bob-linux-x86_64 -O "$RUNNER_TEMP/released" && cmp "$RUNNER_TEMP/released" dist/bob-linux-x86_64; then
+              echo "Release $tag has this file already."
+              exit 0
+            fi
             echo "::error::Release $tag already exists. Bump VERSION in src/cli.rt."
             exit 1
           fi
           size=$(stat -c %s dist/bob-linux-x86_64)
+          notes="Bob, a 3D modeling, lighting and rendering engine for AI agents. One static 64-bit Linux binary, $size bytes. Install on Linux, macOS or Windows: see the README."
+          if grep -qF "$ver" .github/release-notes.md; then
+            notes=$(cat .github/release-notes.md)
+          else
+            echo "::warning::.github/release-notes.md is missing or does not name $ver, so the release has the usual text."
+          fi
           gh release create "$tag" dist/bob-linux-x86_64 dist/SHA256SUMS \
-            --target "$GITHUB_SHA" --title "Bob $tag" --latest --generate-notes \
-            --notes "Bob, a 3D modeling, lighting and rendering engine for AI agents. One static 64-bit Linux binary, $size bytes. Install on Linux, macOS or Windows: see the README."
-      # Optional: a short video of the release's changes, built from tools/reel/v<version>.json.
-      # It never blocks the release above; without a spec it does nothing.
+            --target "$GITHUB_SHA" --title "Bob $tag" --latest --generate-notes --notes "$notes"
+          echo new=true >> "$GITHUB_OUTPUT"
+      - name: The release for the other programs
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [ -n "$TAG" ] || TAG=v$(dist/bob-linux-x86_64 version | awk '{print $2}')
+          gh release view "$TAG" --json tagName,url
+          if ! grep -qxF "const VERSION: &str = \"${TAG#v}\";" src/cli.rt; then
+            echo "::error::The sources here are not those of $TAG: see VERSION in src/cli.rt. Its other programs were not built."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: The Linux file in place of the one on the release
+        if: inputs.tag != '' && inputs.replace
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          again() { local s; for s in 5 15 30 60; do "$@" && return; sleep $s; done; "$@"; }
+          file=bob-linux-x86_64
+          [ "v$(dist/$file version | awk '{print $2}')" = "$TAG" ]
+          mkdir now new
+          again gh release download "$TAG" -p SHA256SUMS -D now
+          # The other programs keep their lines, or the installers would not take them.
+          { cat dist/SHA256SUMS; grep -v " $file\$" now/SHA256SUMS || true; } > new/SHA256SUMS
+          cat new/SHA256SUMS
+          again gh release upload "$TAG" dist/$file --clobber
+          again gh release upload "$TAG" new/SHA256SUMS --clobber
+          again gh release download "$TAG" -p $file -D now
+          cmp now/$file dist/$file
+
+  # Optional: a short video of the release's changes, built from tools/reel/v<version>.json.
+  # Without a spec it does nothing, and nothing waits for it.
+  reel:
+    needs: linux
+    if: needs.linux.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
       - name: Release reel (optional)
         continue-on-error: true
         timeout-minutes: 15
@@ -67,3 +150,343 @@ jobs:
           python3 tools/reel/reel.py "$spec" --new dist/bob-linux-x86_64 "${olds[@]}" \
             --quick --out "$RUNNER_TEMP/bob-$ver-reel.mp4"
           gh release upload "v$ver" "$RUNNER_TEMP/bob-$ver-reel.mp4" --clobber
+
+  # What the Linux file of the release gives for every script here. The others have to give the same.
+  reference:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the scripts with the Linux file of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux.outputs.tag }}
+        run: |
+          gh release download "$TAG" -p bob-linux-x86_64 -D target
+          chmod +x target/bob-linux-x86_64
+          BOB=target/bob-linux-x86_64 python3 tools/native/compare.py make target/same.json
+      # Case 176 cuts a shell that crosses itself. Sculta refuses that shape, and where Sculta is installed the case
+      # is skipped. There is no Sculta here, so the Linux file reports open edges; the others have to report the same.
+      - name: The regression cases with the Linux file
+        run: |
+          BOB=target/bob-linux-x86_64 python3 bench/fuzz.py check --expect pass bench/cases/*.pipe > target/cases.txt || true
+          [ "$(wc -l < target/cases.txt)" = "$(ls bench/cases/*.pipe | wc -l)" ]
+          ! grep -v '^PASS ' target/cases.txt | grep -v ' 176_shell_radial_closed.pipe '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference
+          path: |
+            target/same.json
+            target/cases.txt
+          overwrite: true
+
+  windows-build:
+    needs: [linux, reference]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --component rust-src --no-self-update --target x86_64-pc-windows-gnu
+      - run: command -v llvm-dlltool || { sudo apt-get update -qq && sudo apt-get install -y -qq llvm; }
+      - run: python3 tools/native/build.py windows
+      - run: PANICS=target/panics.exe python3 tools/native/test_panic.py build windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            target/bob-windows-x86_64.exe
+            target/panics.exe
+          overwrite: true
+
+  windows:
+    needs: [linux, windows-build]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      BOB: target/bob-windows-x86_64.exe
+      PYTHONUTF8: 1
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: reference, path: target }
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: target }
+      - name: Starts, with the version of the release, and renders
+        id: starts
+        run: |
+          $BOB version
+          [ "v$($BOB version | awk 'NR == 1 {print $2}' | tr -d '\r')" = "${{ needs.linux.outputs.tag }}" ]
+          $BOB eval examples/teapot.pipe --render target/teapot.png --size 640x480 --spp 64
+        timeout-minutes: 5
+      - name: Same results as the Linux file
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: python tools/native/compare.py check target/same.json
+        timeout-minutes: 8
+      - name: Regression cases, the same as with the Linux file
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: |
+          python bench/fuzz.py check --expect pass bench/cases/*.pipe | tr -d '\r' > target/cases-here.txt || true
+          LC_ALL=C sort -o target/cases.txt target/cases.txt && LC_ALL=C sort -o target/cases-here.txt target/cases-here.txt  # each system lists files in its own order
+          diff target/cases.txt target/cases-here.txt && echo "$(wc -l < target/cases-here.txt) cases, the same as with the Linux file"
+        timeout-minutes: 8
+      - name: Names of files, encodings, patterns, exit codes, Ctrl+C
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: python tools/native/test_program.py -v
+        timeout-minutes: 5
+      - name: Message and exit code of a panic
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: PANICS=target/panics.exe python tools/native/test_panic.py -v
+        timeout-minutes: 5
+      - name: MCP server
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: BOB="$PWD/$BOB" python tools/mcp/test_mcp.py -v
+        timeout-minutes: 5
+      - name: Live view
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: BOB="$PWD/$BOB" python bench/test_live.py -v
+        timeout-minutes: 5
+      - name: Installer in Windows PowerShell 5.1
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: PWSH="$(command -v powershell)" python tools/native/test_install.py -v
+        timeout-minutes: 5
+      - name: Installer in PowerShell 7
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: PWSH="$(command -v pwsh)" python tools/native/test_install.py -v
+        timeout-minutes: 5
+      # Only a program that passed everything above gets here.
+      - uses: actions/upload-artifact@v4
+        with: { name: "tested-${{ runner.os }}", path: "${{ env.BOB }}", overwrite: true }
+
+  macos:
+    needs: [linux, reference]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, name: macos, file: bob-macos-arm64, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, name: macos-intel, file: bob-macos-x86_64, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      BOB: target/${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: reference, path: target }
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --component rust-src --no-self-update --target ${{ matrix.target }}
+        timeout-minutes: 10
+      - run: python3 tools/native/build.py ${{ matrix.name }}
+        timeout-minutes: 15
+      - uses: actions/upload-artifact@v4  # to look into if a test fails
+        with: { name: "${{ matrix.name }}", path: "${{ env.BOB }}", overwrite: true }
+      - run: codesign --verify --verbose $BOB && otool -L $BOB && ls -l $BOB
+      # Without --gpu or --cpu: where the machine has no ray tracing in Metal, the processor does it, with a note.
+      - name: Starts, with the version of the release, and renders
+        id: starts
+        run: |
+          $BOB version
+          [ "v$($BOB version | awk 'NR == 1 {print $2}')" = "${{ needs.linux.outputs.tag }}" ]
+          $BOB eval examples/teapot.pipe --render target/teapot.png --size 640x480 --spp 64
+        timeout-minutes: 5
+      - name: Same results as the Linux file
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: python3 tools/native/compare.py check target/same.json
+        timeout-minutes: 8
+      - name: Regression cases, the same as with the Linux file
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: |
+          python3 bench/fuzz.py check --expect pass bench/cases/*.pipe | tr -d '\r' > target/cases-here.txt || true
+          LC_ALL=C sort -o target/cases.txt target/cases.txt && LC_ALL=C sort -o target/cases-here.txt target/cases-here.txt  # each system lists files in its own order
+          diff target/cases.txt target/cases-here.txt && echo "$(wc -l < target/cases-here.txt) cases, the same as with the Linux file"
+        timeout-minutes: 8
+      - name: Names of files, encodings, patterns, exit codes, Ctrl+C
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: python3 tools/native/test_program.py -v
+        timeout-minutes: 5
+      - name: Message and exit code of a panic
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: python3 tools/native/test_panic.py -v
+        timeout-minutes: 10
+      - name: MCP server
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: BOB="$PWD/$BOB" python3 tools/mcp/test_mcp.py -v
+        timeout-minutes: 5
+      - name: Live view
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: BOB="$PWD/$BOB" python3 bench/test_live.py -v
+        timeout-minutes: 5
+      - name: Installer, from a local folder
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: |
+          mkdir target/release && cp "$BOB" target/release && (cd target/release && shasum -a 256 bob-* > SHA256SUMS)
+          BOB_DIR="$RUNNER_TEMP/bin" BOB_SKILL_DIR="$RUNNER_TEMP/skill" BOB_NATIVE=1 \
+            BOB_RELEASE_URL="file://$PWD/target/release" sh tools/install.sh
+          "$RUNNER_TEMP/bin/bob" version && cmp "$RUNNER_TEMP/bin/bob" "$BOB"
+          python3 tools/native/test_install.py -v
+        timeout-minutes: 5
+      - name: Metal against the processor  # says so where the machine has no ray tracing in Metal
+        if: ${{ !cancelled() && matrix.name == 'macos' && steps.starts.outcome == 'success' }}
+        run: |
+          $BOB devices | tee target/devices.txt
+          if grep -q "ray tracing)" target/devices.txt; then
+            python3 tools/metal/check.py --bin $BOB
+          else
+            echo "::notice::This machine has no ray tracing in Metal: pictures by the graphics card were not tested."
+          fi
+        timeout-minutes: 10
+      # Only a program that passed everything above gets here.
+      - uses: actions/upload-artifact@v4
+        with: { name: "tested-${{ matrix.name }}", path: "${{ env.BOB }}", overwrite: true }
+
+  gpu-build:
+    needs: [linux, reference]
+    runs-on: ubuntu-24.04  # its C library is newer than what the program may ask for, which the next job checks
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --component rust-src --no-self-update --target x86_64-pc-windows-gnu
+      - run: command -v clang++-18 && command -v ld.lld-18 || { sudo apt-get update -qq && sudo apt-get install -y -qq clang-18 lld-18; }
+      - run: command -v llvm-dlltool && command -v zopfli || { sudo apt-get update -qq && sudo apt-get install -y -qq llvm zopfli; }
+      - run: python3 tools/gpu/build.py linux windows --standin
+        env:
+          CLANG: clang++-18
+        timeout-minutes: 45
+      - name: Code for every kind of AMD card, as compiled for it
+        run: >
+          BOB_GPU_LIB=target/libstandin.so python3 tools/gpu/test_gpu.py -v
+          Gpu.test_kinds_of_amd_cards_that_share_their_code Gpu.test_the_driver_gets_the_code_as_compiled
+        env:
+          CLANG: clang++-18
+      - run: |
+          mv target/bob-gpu target/bob-gpu-linux-x86_64
+          mv target/bob-gpu.exe target/bob-gpu-windows-x86_64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu
+          path: |
+            target/bob-gpu-*
+            target/libstandin.so
+            target/standin.dll
+          overwrite: true
+
+  # These machines have no graphics card. A stand-in in place of the driver runs the kernels on the processor.
+  gpu:
+    needs: [linux, gpu-build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, name: gpu-linux, file: bob-gpu-linux-x86_64, driver: libstandin.so, python: python3 }
+          - { runner: windows-latest, name: gpu-windows, file: bob-gpu-windows-x86_64.exe, driver: standin.dll, python: python }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BOB: target/${{ matrix.file }}
+      PYTHONUTF8: 1
+      CLANG: none
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: reference, path: target }
+      - uses: actions/download-artifact@v4
+        with: { name: gpu, path: target }
+      - name: Asks for no newer C library than glibc 2.34
+        if: runner.os == 'Linux'
+        run: |
+          newest=$(objdump -T $BOB | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -n 1)
+          echo "The newest is $newest."
+          [ "$(printf '%s\n' GLIBC_2.34 "$newest" | sort -V | tail -n 1)" = GLIBC_2.34 ]
+      - name: Starts without a card, with the version of the release, and renders
+        id: starts
+        run: |
+          chmod +x $BOB
+          $BOB version
+          [ "v$($BOB version | awk 'NR == 1 {print $2}' | tr -d '\r')" = "${{ needs.linux.outputs.tag }}" ]
+          $BOB devices
+          $BOB eval examples/teapot.pipe --render target/teapot.png --size 640x480 --spp 64
+        timeout-minutes: 5
+      - name: Same results as the Linux file without a card
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: ${{ matrix.python }} tools/native/compare.py check target/same.json
+        timeout-minutes: 8
+      - name: Pictures of the kernels against those of the processor
+        if: ${{ !cancelled() && steps.starts.outcome == 'success' }}
+        run: BOB_GPU_LIB=target/${{ matrix.driver }} ${{ matrix.python }} tools/gpu/test_gpu.py -v
+        timeout-minutes: 15
+      # Only a program that passed everything above gets here.
+      - uses: actions/upload-artifact@v4
+        with: { name: "tested-${{ matrix.name }}", path: "${{ env.BOB }}", overwrite: true }
+
+  # The only job after the first that changes the release. It runs whatever became of the others, and only one at a time.
+  attach:
+    needs: [linux, windows, macos, gpu]
+    if: ${{ always() && needs.linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency: attach
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true  # there may be none
+        with: { pattern: "tested-*", path: tested, merge-multiple: true }
+      - name: Attach the programs that passed, then their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p tested
+          again() { local s; for s in 5 15 30 60; do "$@" && return; sleep $s; done; "$@"; }
+          # The programs come first: until the checksums name them, the installers do not use them.
+          for f in tested/*; do
+            again gh release upload "$TAG" "$f" --clobber || echo "::error::${f#tested/} could not be uploaded."
+          done
+          again gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name' > names
+          missing=0
+          # The checksums of what is on the release now, also from an earlier run. If anything goes wrong here,
+          # the checksums stay as they are.
+          sums() {
+            local list=$1 f; shift
+            mkdir -p "now/$list" "new/$list"
+            for f in "$@"; do
+              if grep -qxF "$f" names; then
+                again gh release download "$TAG" -p "$f" -D "now/$list" --clobber
+                (cd "now/$list" && sha256sum "$f") >> "new/$list/$list"
+                if [ -e "tested/$f" ]; then
+                  cmp "tested/$f" "now/$list/$f"
+                  echo "- $f: passed, attached" >> "$GITHUB_STEP_SUMMARY"
+                else
+                  echo "- $f: on the release already, not from this run" >> "$GITHUB_STEP_SUMMARY"
+                fi
+              else
+                echo "::error::$f is not on the release: its build or a test failed, see its job."
+                echo "- $f: **missing**, see its job" >> "$GITHUB_STEP_SUMMARY"
+                missing=1
+              fi
+            done
+            [ -s "new/$list/$list" ] || return 0
+            if grep -qxF "$list" names; then
+              again gh release download "$TAG" -p "$list" -D "now/$list" --clobber
+              if cmp -s "now/$list/$list" "new/$list/$list"; then return 0; fi
+              # The Linux file is the one that was published.
+              if [ "$list" = SHA256SUMS ]; then
+                (cd now/SHA256SUMS && grep ' bob-linux-x86_64$' SHA256SUMS | sha256sum -c)
+              fi
+            fi
+            echo "$list:"; cat "new/$list/$list"
+            again gh release upload "$TAG" "new/$list/$list" --clobber
+          }
+          sums SHA256SUMS bob-linux-x86_64 bob-windows-x86_64.exe bob-macos-arm64 bob-macos-x86_64
+          sums SHA256SUMS-gpu bob-gpu-linux-x86_64 bob-gpu-windows-x86_64.exe
+          exit $missing

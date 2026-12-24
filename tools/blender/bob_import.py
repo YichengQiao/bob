@@ -526,6 +526,8 @@ def build_material(mat, info, centre, half_h, hints=None, origin=None):
         s = g.math("MULTIPLY_ADD", g.math("MULTIPLY", late, late), 0.75, g.math("MULTIPLY", streak, 0.25))
     elif k == "brick":
         qx, qy, qz = g.xyz(q)
+        # A brick is 2 units long, its height with the joint 0.31 of that.
+        qz = g.math("MULTIPLY", qz, 1.6)
         row = g.math("FLOOR", qz)
         off = g.math("MULTIPLY", g.math("FLOORED_MODULO", row, 2.0), 0.5)
         bx = g.frac(g.math("MULTIPLY_ADD", qx, 0.5, off))

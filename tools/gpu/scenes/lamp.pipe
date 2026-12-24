@@ -1,0 +1,9 @@
+# Light only from glowing parts and a spot, wax that scatters it, a cut-out in front, bloom and lens.
+wax = sphere(0.5, segs=12, rings=6, at=(0,0,0.5)) | mat(color=(0.8,0.35,0.2), subsurface=1, sss_radius=(0.1,0.05,0.03))
+bar = box(1.6,0.08,0.08,at=(0,0.9,1.1)) | mat(emissive=(1,0.75,0.4), emission=12)
+chip = box(0.2,0.2,0.2,at=(-0.9,0.1,0.1)) | mat(emissive=(0.3,0.6,1), emission=6)
+veil = box(0.8,0.02,0.7,at=(0.9,-0.4,0.4)) | mat(color=(0.3,0.7,0.4), alpha=0.45)
+world(color=(0.01,0.012,0.02))
+light("spot", at=(-1.5,-1.5,2.5), look=(0,0,0.4), power=120, angle=30, radius=0.05)
+camera((0,-4,1.5), (0,0,0.5), fov=32)
+render(size=(640,360), spp=64, bloom=0.2, lens=0.6, tonemap="filmic")

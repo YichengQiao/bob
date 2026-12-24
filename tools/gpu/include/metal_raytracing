@@ -1,0 +1,117 @@
+// Metal's `intersector` in software, for cards driven through CUDA and HIP. The tree and its walk
+// come from BenjaminHornung's ROCm build (pull request 104): binned SAH, both child boxes inline in
+// a 64 byte node, triangles in leaf order, the nearer child first. bridge.rs builds the tree.
+#pragma once
+
+struct TreeNode {
+    float4 lo0, hi0, lo1, hi1;  // in the first two w: a child each. A node, or with the top bit set a
+};                              // leaf: 2 bits count less one, 29 bits first
+enum : uint { TREE_LEAF = 0x80000000u, TREE_NONE = 0xffffffffu, TREE_STACK = 32 };
+
+struct primitive_acceleration_structure {
+    device const TreeNode *nodes;
+    device const float4 *corners;  // three to a triangle; the first has its number in w
+    // Not in Metal: the strands of fur, see ../fur.h.
+    device const TreeNode *strands;
+    device const float4 *pieces;   // two each
+    device const uint4 *looks;
+};
+struct ray {
+    float3 o, d;
+    float lo, hi;
+    FN ray(float3 a, float3 b, float c, float e) : o(a), d(b), lo(c), hi(e) {}
+};
+struct triangle_data {};
+enum class geometry_type { triangle };
+enum class forced_opacity { opaque };
+enum class intersection_type { none, triangle };
+
+// The slabs of one box. The far side is moved out by the rounding of its own arithmetic.
+FN float tree_box(float3 lo, float3 hi, float3 o, float3 inv, float from, float to) {
+    float3 a = (lo - o) * inv, b = (hi - o) * inv;
+    float enter = max(max(min(a.x, b.x), min(a.y, b.y)), max(min(a.z, b.z), from));
+    float leave = min(min(max(a.x, b.x), max(a.y, b.y)), min(max(a.z, b.z), to));
+    return enter <= leave * 1.0000004f ? enter : __builtin_huge_valf();
+}
+FN float tree_inverse(float d) { return abs(d) < 1e-20f ? copysign(1e20f, d) : 1.0f / d; }
+
+// Walks the tree and has every leaf that the ray may meet before `best` tested, piece by piece. `best`
+// may shrink on the way; `again` widens it a little. A test that gives true ends the walk.
+template <class Test>
+FN void tree_walk(const thread ray &r, const device TreeNode *nodes, const thread float &best, float again, Test test) {
+    float3 inv = float3(tree_inverse(r.d.x), tree_inverse(r.d.y), tree_inverse(r.d.z));
+    uint2 stack[TREE_STACK];
+    uint n = 0, at = 0;
+    for (;;) {
+        while (!(at & TREE_LEAF)) {
+            const device TreeNode &t = nodes[at];
+            float4 lo0 = t.lo0, hi0 = t.hi0, lo1 = t.lo1, hi1 = t.hi1;
+            float to = best * again;
+            float a = tree_box(lo0.xyz, hi0.xyz, r.o, inv, r.lo, to);
+            float b = tree_box(lo1.xyz, hi1.xyz, r.o, inv, r.lo, to);
+            uint c = as_type<uint>(lo0.w), d = as_type<uint>(hi0.w);
+            bool first = a <= b;
+            float near = first ? a : b, far = first ? b : a;
+            at = first ? c : d;
+            if (near == __builtin_huge_valf()) at = TREE_NONE;
+            else if (far != __builtin_huge_valf()) stack[n++] = uint2(first ? d : c, as_type<uint>(far));
+        }
+        if (at != TREE_NONE) {
+            uint i = at & 0x1fffffffu, end = i + ((at >> 29) & 3u) + 1u;
+            for (; i < end; ++i) {
+                if (test(i)) return;
+            }
+        }
+        for (;;) {
+            if (n == 0) return;
+            uint2 top = stack[--n];
+            at = top.x;
+            if (as_type<float>(top.y) <= best * again) break;
+        }
+    }
+}
+
+template <class> struct intersector {
+    struct result {
+        intersection_type type;
+        uint primitive_id;
+        float2 triangle_barycentric_coord;
+        float distance;
+        bool in;  // not in Metal: the ray enters there
+    };
+    bool any = false, enter = false;
+    FN void assume_geometry_type(geometry_type) {}
+    FN void force_opacity(forced_opacity) {}
+    FN void accept_any_intersection(bool v) { any = v; }
+
+    // Not in Metal. Where two surfaces meet, as a glass and the table under it, a ray enters the one
+    // rather than leave the other into a gap that is not there. Rounding would choose at random.
+    FN void enter_first() { enter = true; }
+
+    FN result intersect(ray r, primitive_acceleration_structure g) const {
+        result best = {intersection_type::none, 0u, float2(0.0f), r.hi, false};
+        tree_walk(r, g.nodes, best.distance, enter ? 1.000004f : 1.0f,
+                  [&](uint i) { return corner(r, g.corners + 3u * i, best) && any; });
+        return best;
+    }
+
+private:
+    // The side of each edge the ray passes on. Neighbours compute the same value for the edge they
+    // share, but for its sign, so no ray slips between them.
+    FN bool corner(const thread ray &r, const device float4 *v, thread result &best) const {
+        float3 a = v[0].xyz - r.o, b = v[1].xyz - r.o, c = v[2].xyz - r.o;
+        float3 ca = c - a, ab = a - b, bc = b - c;
+        float u = dot(cross(ca, c + a), r.d), w = dot(cross(ab, a + b), r.d), s = dot(cross(bc, b + c), r.d);
+        if ((u < 0.0f || w < 0.0f || s < 0.0f) && (u > 0.0f || w > 0.0f || s > 0.0f)) return false;
+        float3 ng = cross(ab, ca);
+        float det = dot(ng, r.d), sum = u + w + s;
+        float t = dot(a, ng) / det;
+        // ng here is the outward normal turned round, so det > 0 is a way in.
+        bool in = det > 0.0f;
+        float to = best.distance;
+        if (enter && best.type != intersection_type::none && in != best.in) to = in ? min(to * 1.000002f, r.hi) : to * 0.999998f;
+        if (!(t > r.lo && t < to) || sum == 0.0f) return false;
+        best = {intersection_type::triangle, as_type<uint>(v[0].w), float2(u, w) / sum, t, in};
+        return true;
+    }
+};

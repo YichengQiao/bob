@@ -47,7 +47,9 @@ BOB="$PWD/target/bob-macos" python3 tools/mcp/test_mcp.py
 
 The build verifies the ad hoc signature and exercises the bevel and cut
 examples from [#34](https://github.com/Bndrwe/bob/issues/34) before replacing
-`target/bob-macos`. No installer, PATH or Bazel changes are needed.
+`target/bob-macos`. It requests `eval --full` so both examples must report
+a component count and genus, even when the compact report omits them.
+No installer, PATH or Bazel changes are needed.
 
 This is an **unproved** build. Matching compiler stages demonstrate
 reproducibility. Rattle's direct `build` command requires `--unproved`, and

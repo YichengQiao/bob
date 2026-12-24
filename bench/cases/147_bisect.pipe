@@ -7,3 +7,6 @@ b = box(1,2,3) | bisect((1,-2,3),0.25,true)
 bore = pipe(1,0.4,2,segs=20) | bisect()
 pair = box(1,at=[(-1,0,0),(1,0,0)]) | bisect((0,1,1))
 whole = box(1) | bisect(offset=0.5)
+# Cut at a large offset, then return to the origin before measuring.
+far_bore = pipe(1,0.4,2,segs=20) | move(1e8,1e8,0) | bisect() | move(-1e8,-1e8,0)
+far_pair = box(1,at=[(-1,0,0),(1,0,0)]) | move(1e8,1e8,0) | bisect() | move(-1e8,-1e8,0)

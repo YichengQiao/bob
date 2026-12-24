@@ -1,15 +1,24 @@
 // strip IN OUT: copies the 64-bit little-endian ELF executable IN to OUT, keeping only the bytes
-// that its loadable segments map. The section headers and the sections that no segment maps (the
-// symbol table and its names) go. So does the padding after the last section that the last
-// segment holds, when that segment is writable and reserves more memory than it reads from the
-// file: the loader fills the rest of its memory with zeros.
+// that its loadable segments need. What goes:
+// - The section headers and the sections that no segment maps (the symbol table and its names).
+// - What follows the last section that the last segment holds, and zeros at the end of that, when
+//   the segment is writable and reserves more memory than it reads from the file: the loader fills
+//   the rest of its memory with zeros.
+// - The page of the table of relocations, when the table fits behind the headers: see `join`.
 
 #![targets("x86_64-linux")]
 
 const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const PT_PHDR: u32 = 6;
 const PF_W: u32 = 2;
 const SHF_ALLOC: u64 = 2;
 const SHT_NOBITS: u32 = 8;
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const PAGE: usize = 4096;
+/// The bytes of a program header.
+const SEGMENT: usize = 56;
 
 fn word(b: &[u8], at: usize, n: usize) -> Option<u64> {
     let mut v = 0u64;
@@ -25,7 +34,8 @@ fn set(b: &mut Vec<u8>, at: usize, n: usize, v: u64) {
     let mut i = 0;
     while i < n {
         if let Some(x) = b.get_mut(at + i) {
-            *x = (v >> (8 * i)) as u8;
+            // A cast has to fit here, or an optimized build may take the other bytes to be 0.
+            *x = ((v >> (8 * i)) & 0xff) as u8;
         }
         i += 1;
     }
@@ -83,6 +93,9 @@ fn strip(mut b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
                 }
                 i += 1;
             }
+            while used > offset && b.get(used - 1) == Some(&0) {
+                used -= 1;
+            }
             end = used;
             set(&mut b, h + 32, 8, (end - offset) as u64);
         }
@@ -92,7 +105,108 @@ fn strip(mut b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     set(&mut b, 40, 8, 0);
     set(&mut b, 60, 2, 0);
     set(&mut b, 62, 2, 0);
-    Ok(b)
+    Ok(join(&b).unwrap_or(b))
+}
+
+/// The same program in one page less, if it is laid out as Rattle's linker does: a page of headers
+/// and what the dynamic segment names, a page or more for the table of relocations, then the rest.
+/// The table moves up behind the headers. All else keeps its address, so two segments take the
+/// place of the first one, and the header that says where the headers are makes room for that.
+/// The program finds the table by two instructions at its start, which take its new address.
+fn join(b: &[u8]) -> Option<Vec<u8>> {
+    let phoff = word(b, 32, 8)? as usize;
+    let first = phoff + SEGMENT;
+    if word(b, 54, 2)? as usize != SEGMENT || word(b, phoff, 4)? as u32 != PT_PHDR || word(b, first, 4)? as u32 != PT_LOAD {
+        return None;
+    }
+    if word(b, first + 8, 8)? != 0 || word(b, first + 16, 8)? != 0 || word(b, first + 32, 8)? != word(b, first + 40, 8)? {
+        return None;
+    }
+    // Where the first page is used up to, from the segments in it, and the table.
+    let phnum = word(b, 56, 2)? as usize;
+    let (mut used, mut table, mut size, mut entry) = (0usize, 0usize, 0usize, 0usize);
+    let mut i = 2;
+    while i < phnum {
+        let h = phoff + i * SEGMENT;
+        if word(b, h, 4)? as u32 == PT_DYNAMIC {
+            let at = word(b, h + 8, 8)? as usize;
+            used = at.checked_add(word(b, h + 32, 8)? as usize)?;
+            let mut d = at;
+            while d < used {
+                let value = word(b, d + 8, 8)? as usize;
+                match word(b, d, 8)? {
+                    DT_RELA => {
+                        table = value;
+                        entry = d + 8;
+                    }
+                    DT_RELASZ => size = value,
+                    _ => (),
+                }
+                d += 16;
+            }
+        }
+        i += 1;
+    }
+    // Behind the dynamic segment is only the empty table of names, one byte.
+    let to = used.checked_add(8)?;
+    let gap = size.checked_add(PAGE - 1)? / PAGE * PAGE;
+    if used == 0 || table != PAGE || to.checked_add(size)? > PAGE || b.get(used..PAGE)?.iter().any(|x| *x != 0) {
+        return None;
+    }
+    let mut out = b.to_vec();
+    // lea rsi, [rip + start]; lea rdi, [rip + end]
+    let (mut found, mut at) = (0, 0);
+    while at + 14 <= b.len() {
+        if b.get(at..at + 3) == Some(&[0x48, 0x8d, 0x35][..]) && b.get(at + 7..at + 10) == Some(&[0x48, 0x8d, 0x3d][..]) {
+            // Up to here, what is at a place in the file has that as its address as well.
+            let goes = |at: usize| Some((word(b, at + 3, 4)? as u32).wrapping_add(at as u32).wrapping_add(7) as usize);
+            if goes(at)? == table && goes(at + 7)? == table + size {
+                let back = (table - to) as u32;
+                let start = (word(b, at + 3, 4)? as u32).wrapping_sub(back);
+                let end = (word(b, at + 10, 4)? as u32).wrapping_sub(back);
+                set(&mut out, at + 3, 4, start as u64);
+                set(&mut out, at + 10, 4, end as u64);
+                found += 1;
+            }
+        }
+        at += 1;
+    }
+    if found != 1 {
+        return None;
+    }
+    set(&mut out, entry, 8, to as u64);
+    // The segments of the first page and of the constants.
+    let whole = word(b, first + 32, 8)? as usize;
+    let rest = table + gap;
+    let mut i = 0;
+    while i < SEGMENT {
+        *out.get_mut(phoff + i)? = *b.get(first + i)?;
+        i += 1;
+    }
+    for (h, at, n) in [(phoff, 0, to + size), (first, rest, whole.checked_sub(rest)?)] {
+        set(&mut out, h + 8, 8, at as u64);
+        set(&mut out, h + 16, 8, at as u64);
+        set(&mut out, h + 24, 8, at as u64);
+        set(&mut out, h + 32, 8, n as u64);
+        set(&mut out, h + 40, 8, n as u64);
+    }
+    // The table's pages leave the file.
+    let mut i = 0;
+    while i < phnum {
+        let h = phoff + i * SEGMENT + 8;
+        let at = word(&out, h, 8)? as usize;
+        if at >= rest {
+            set(&mut out, h, 8, (at - gap) as u64);
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < size {
+        *out.get_mut(to + i)? = *b.get(table + i)?;
+        i += 1;
+    }
+    out.drain(PAGE..PAGE + gap);
+    Some(out)
 }
 
 #[unconfined]

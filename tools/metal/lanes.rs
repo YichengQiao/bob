@@ -1,12 +1,15 @@
-//! Stable Rust subset of the lane operations used by the CPU renderer.
+//! Stable Rust subset of the lane operations used by the CPU renderer, its random numbers and the search in names.
 //! Keep lane order, comparisons (including NaNs) and mask bits identical to std::simd.
 #![allow(non_camel_case_types)]
 use std::array::from_fn;
-use std::ops::{Add, BitAnd, Div, Mul, Neg, Not, Sub};
+use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, BitXorAssign, Div, Mul, MulAssign, Neg, Not, Shl, Shr, Sub};
 
 pub(super) type f32x8 = Lanes<8, f32>;
 pub(super) type f64x2 = Lanes<2>;
 pub(super) type f64x4 = Lanes<4>;
+/// Its sums and products wrap, as the build has no overflow checks (`-O` without `-C overflow-checks`).
+pub(super) type u32x8 = Lanes<8, u32>;
+pub(super) type u8x32 = Lanes<32, u8>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lanes<const N: usize, T = f64>([T; N]);
@@ -16,6 +19,8 @@ pub(super) struct Mask<const N: usize>([bool; N]);
 
 impl<const N: usize> Lanes<N> {
     pub(super) fn abs(self) -> Self { Self(self.0.map(f64::abs)) }
+    pub(super) fn sqrt(self) -> Self { Self(self.0.map(f64::sqrt)) }
+    pub(super) fn floor(self) -> Self { Self(self.0.map(f64::floor)) }
 }
 
 impl<const N: usize> Lanes<N, f32> {
@@ -26,6 +31,8 @@ impl<const N: usize, T: Copy + PartialOrd> Lanes<N, T> {
     pub(super) fn splat(x: T) -> Self { Self([x; N]) }
     pub(super) fn from_array(xs: [T; N]) -> Self { Self(xs) }
     pub(super) fn to_array(self) -> [T; N] { self.0 }
+    pub(super) fn simd_eq(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] == b.0[i])) }
+    pub(super) fn simd_ne(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] != b.0[i])) }
     pub(super) fn simd_lt(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] < b.0[i])) }
     pub(super) fn simd_le(self, b: Self) -> Mask<N> { Mask(from_fn(|i| self.0[i] <= b.0[i])) }
     pub(super) fn simd_gt(self, b: Self) -> Mask<N> { b.simd_lt(self) }
@@ -53,6 +60,22 @@ binary!(Lanes, Add, add, +);
 binary!(Lanes, Sub, sub, -);
 binary!(Lanes, Mul, mul, *);
 binary!(Lanes, Div, div, /);
+binary!(Lanes, BitAnd, bitand, &);
+binary!(Lanes, BitOr, bitor, |);
+binary!(Lanes, BitXor, bitxor, ^);
+binary!(Lanes, Shl, shl, <<);
+binary!(Lanes, Shr, shr, >>);
+
+macro_rules! assign {
+    ($trait:ident, $method:ident, $of:ident, $op:tt) => {
+        impl<const N: usize, T: Copy + $of<Output = T>> $trait for Lanes<N, T> {
+            fn $method(&mut self, b: Self) { *self = *self $op b; }
+        }
+    };
+}
+assign!(AddAssign, add_assign, Add, +);
+assign!(MulAssign, mul_assign, Mul, *);
+assign!(BitXorAssign, bitxor_assign, BitXor, ^);
 
 impl<const N: usize> BitAnd for Mask<N> {
     type Output = Self;

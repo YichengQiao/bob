@@ -40,7 +40,6 @@ fn three_more(out: &mut Vec<V3>, p: [V3; 3]) {
 }
 
 /// The sum of the three `x` weighed by `w`.
-#[inline(never)]
 fn mix(x: &[V3; 3], w: V3) -> V3 {
     x[0].mul(w.x).add(x[1].mul(w.y)).add(x[2].mul(w.z))
 }
@@ -111,6 +110,7 @@ impl Mesh {
         if !self.mat.uv().is_empty() {
             self.soup(&mut all);
             for (i, t) in all.iter().enumerate() {
+                calm();
                 if i % 6 > 2 {
                     out.put(*t);
                 }
@@ -143,13 +143,12 @@ fn same(s: &[V3], j: usize, out: &[V3], at: usize) -> bool {
 #[derive(Drop)]
 struct Near<'a> {
     s: &'a [V3],
-    g: &'a mut Grid,
+    g: &'a mut Box<Grid>,
     /// Loading welds points up to a millionth of the size apart. 0 before the first search.
     eps: Real,
 }
 
 impl<'a> Near<'a> {
-    #[inline(never)]
     fn start(&mut self) {
         let mut boxes = Vec::new();
         let mut i = 0usize;
@@ -199,7 +198,6 @@ impl<'a> Near<'a> {
     }
 
     /// Adds the (u, v) of the corners at `out[at]` to `out`. Gives the place in `s` they were found at.
-    #[inline(never)]
     fn look(&mut self, at: usize, out: &mut Vec<V3>) -> usize {
         let mid = mix(&three(out, at), V3::splat(rl(1.0 / 3.0)));
         let j = self.at(mid);
@@ -315,12 +313,13 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
         lens.clear();
         if kind == 1 {
             while lens.len() < all {
+                calm();
                 let k = lens.len();
                 lens.put(if k < 144 { 8 } else if k < 256 { 9 } else if k < 280 { 7 } else if k < 288 { 8 } else { 5 });
             }
         } else {
             nl = bits(b, &mut i, 5).plus(257);
-            all = bits(b, &mut i, 5).plus(1).plus(nl);
+            all = bits(b, &mut i, 5).up().plus(nl);
             let n = bits(b, &mut i, 4).plus(4);
             // The lengths of the code for the lengths: where each is.
             for k in b"\x03\x11\x0f\x0d\x0b\x09\x07\x05\x04\x06\x08\x0a\x0c\x0e\x10\x12\x00\x01\x02" {
@@ -367,7 +366,6 @@ pub fn inflate(b: &[u8], size: usize) -> Vec<u8> {
 
 /// A PNG picture of 8 or 16 bits a channel, not interlaced, without its alpha. `srgb` turns its values
 /// from sRGB into linear light.
-#[inline(never)]
 pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
     let (w, h, kind, size) = (be(b, 16), be(b, 20), byte(b, 25), byte(b, 24) / 8);
     let ch = byte(b"\x01\x00\x03\x01\x02\x00\x04", kind);
@@ -398,11 +396,12 @@ pub fn decode_png(b: &[u8], srgb: bool) -> Option<(usize, usize, Vec<V3>)> {
             px.put(if srgb { crate::lang::lin(c) } else { c });
         }
     }
+    discard(d);
+    discard(z);
     if px.is_empty() { None } else { Some((w, h, px)) }
 }
 
 /// The colour whose parts are `k` bytes apart from `at` on.
-#[inline(never)]
 fn rgb(x: &[u8], at: usize, k: usize) -> V3 {
     let c = |i: usize| rl(byte(x, at.plus(k.times(i))).f64()) / 255.0;
     v3(c(0), c(1), c(2))
@@ -434,7 +433,6 @@ pub fn smaller((at, w, h): (usize, usize, usize)) -> (usize, usize, usize) {
 
 /// Adds ever smaller copies to a picture, each half the size of the last, which keep far away
 /// surfaces from shimmering.
-#[inline(never)]
 pub fn shrink(im: &mut Img) {
     let mut from = (0usize, im.w, im.h);
     while from.1.max(from.2) > 1 {
@@ -450,7 +448,6 @@ pub fn shrink(im: &mut Img) {
 
 /// Lookup of a repeating picture at `uv` (see `Ctx::uv`), v up, moved by `off` texels: between the two
 /// copies whose texels are about as big as what the ray covers.
-#[inline(never)]
 pub fn sheet(im: &Img, uv: &[V3; 3], off: V3) -> V3 {
     let (w, h) = (rl(im.w.f64()), rl(im.h.f64()));
     let (u, v) = (uv[0].x + off.dot(uv[1]) / w, uv[0].y + off.dot(uv[2]) / h);

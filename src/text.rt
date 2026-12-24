@@ -5,6 +5,8 @@ use crate::at::cold::{At, AtMut, Span, StrSpan};
 use crate::conv::Strict;
 use crate::real::Real;
 use crate::num::{put_digits, put_f64, put_fixed};
+use std::simd::cmp::SimdPartialEq;
+use std::simd::u8x32;
 
 /// A piece is taken by value, so a literal is passed in registers rather than through a static
 /// pointer to it (which would also need a relocation).
@@ -82,6 +84,90 @@ impl Piece for Word {
     }
 }
 
+/// A text made by `t!`: a byte below 128 is a letter, one above stands for two others.
+#[derive(Clone, Copy)]
+pub struct Tight(pub &'static [u8]);
+
+/// The pairs, which tools/text/pairs.py finds: byte 128 + k is those at 2 k and 2 k + 1.
+const PAIRS: &[u8; 256] = b"e t s , : orthiner\x22:ond anara \x85 s\x81leesatensenoitou,\x22almu\x9b\x90edb\x80\x86\x80\x9c\x9ectp\x8d\x8c\x8bf nepesi{\x22exe\x82o postli \x8fivdei\x82o\xa4\x86 \x96\x81\x9d\x82\xa5\xb6amumur ()\x83ro) ada\x81emuncholtr..m\x93\x89\xa8(xe\x8bl \xc6. t= a\x82ghn\xb9\x88 \xa2\x81\xac\x87acilwi\x87g\xd1b--; bocofff\x85geloy \x84\xb7\x89[\xa2t \xb2imkemo\x8a\x80\xbc\xcc\xd9\x88\xeb]a\xa1bie\x83isn\xb8otpares\xa6tawn\x92h\xa7\x8a\xd4t \xa3elf\xd5h\xcf";
+
+/// `s` with its pairs replaced, in the order of the table, and how long that is.
+pub const fn squeeze(s: &str) -> ([u8; 256], usize) {
+    let b = s.as_bytes();
+    assert!(b.len() <= 256);
+    // The bytes so far, how many, and which there have been: most pairs need no look at the text.
+    let (mut a, mut n, mut seen) = ([0u8; 256], 0, [false; 256]);
+    while n < b.len() && n < 256 {
+        assert!(b[n] < 128);
+        a[n] = b[n];
+        seen[b[n] as usize] = true;
+        n += 1;
+    }
+    let mut k = 0;
+    while k < 128 {
+        let (x, y) = (PAIRS[k * 2], PAIRS[k * 2 + 1]);
+        if seen[x as usize] && seen[y as usize] {
+            let mut i = 0;
+            while i < 255 && i + 1 < n && !(a[i] == x && a[i + 1] == y) {
+                i += 1;
+            }
+            let mut to = i;
+            while i < n && i < 256 && to < 256 {
+                a[to] = a[i];
+                if a[i] == x && i < 255 && i + 1 < n && a[i + 1] == y {
+                    a[to] = 128 + k as u8;
+                    seen[128 + k] = true;
+                    i += 1;
+                }
+                i += 1;
+                to += 1;
+            }
+            n = to;
+        }
+        k += 1;
+    }
+    (a, n)
+}
+
+/// The first N bytes.
+pub const fn first<const N: usize>(a: &[u8; 256]) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N && i < 256 {
+        out[i] = a[i];
+        i += 1;
+    }
+    out
+}
+
+impl Tight {
+    #[inline(never)]
+    pub fn text(self) -> String {
+        cat!(self)
+    }
+}
+
+/// Appends what the byte `b` of a packed text stands for.
+#[inline(never)]
+fn letter(b: u8, out: &mut String) {
+    if b < 128 {
+        out.push(b as char);
+    } else {
+        let k = (b & 127) as usize;
+        letter(PAIRS[k * 2], out);
+        letter(PAIRS[k * 2 + 1], out);
+    }
+}
+
+impl Piece for Tight {
+    #[inline(never)]
+    fn put_to(self, out: &mut String) {
+        for b in self.0 {
+            letter(*b, out);
+        }
+    }
+}
+
 impl<'a> Piece for &'a String {
     #[inline(always)]
     fn put_to(self, out: &mut String) {
@@ -155,7 +241,6 @@ fn put_io_error(e: &std::io::Error, out: &mut String) {
 
 /// `Display` of an IO error that has no Linux number: the message `std` gives that kind on the
 /// paths Bob takes.
-#[inline(never)]
 fn message_text(k: std::io::ErrorKind) -> &'static str {
     match k {
         std::io::ErrorKind::InvalidData => "stream did not contain valid UTF-8",
@@ -323,6 +408,12 @@ pub fn is(a: &str, b: &str) -> bool {
     a == b
 }
 
+/// The same with the lengths compared in line, for loops over many names.
+#[inline(always)]
+pub fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && is(a, b)
+}
+
 /// Whether `pat` occurs in `hay`. A plain scan, which for the short words Bob looks for is far
 /// smaller than core's two-way search, and finds the same: a match of valid UTF-8 bytes always
 /// starts and ends on character boundaries.
@@ -342,41 +433,69 @@ pub fn among(w: &str, list: &str) -> bool {
 #[inline(never)]
 pub fn which(w: &str, list: &str) -> usize {
     let (l, w) = (list.as_bytes(), w.as_bytes());
-    let (mut i, mut at) = (0usize, 0usize);
-    loop {
-        while l.get(at).is_some_and(|b| *b <= b' ') {
-            at = at.plus(1);
+    let Some(first) = w.first() else { return usize::MAX };
+    // 32 bytes at a time: where words start, and which of them start as `w` does.
+    let (mut i, mut at, mut inside) = (0usize, 0usize, 0u32);
+    while at < l.len() {
+        let v = lanes(l, at);
+        let word = v.simd_ne(u8x32::splat(b' ')).to_bitmask() as u32;
+        let starts = word & !(word << 1 | inside);
+        inside = word >> 31;
+        let mut some = starts & v.simd_eq(u8x32::splat(*first)).to_bitmask() as u32;
+        while some != 0 {
+            let s = at.plus(some.trailing_zeros() as usize);
+            if l.get(s.plus(w.len())).is_none_or(|b| *b == b' ') && stands(w, l, s) && w.iter().all(|b| *b != b' ') {
+                return i.plus((starts & (some & some.wrapping_neg()).wrapping_sub(1)).count_ones() as usize);
+            }
+            some &= some.wrapping_sub(1);
         }
-        let start = at;
-        while l.get(at).is_some_and(|b| *b > b' ') {
-            at = at.plus(1);
-        }
-        if at == start {
-            return usize::MAX;
-        }
-        if at.minus(start) == w.len() && l.get(start..at) == Some(w) {
-            return i;
-        }
-        i = i.plus(1);
+        i = i.plus(starts.count_ones() as usize);
+        at = at.plus(32);
     }
+    usize::MAX
+}
+
+/// Whether `p` stands in `h` at byte `i`.
+#[inline(never)]
+fn stands(p: &[u8], h: &[u8], i: usize) -> bool {
+    h.get(i..i.plus(p.len())).is_some_and(|h| h == p)
+}
+
+/// The 32 bytes from `at` of `l`, with spaces after its end.
+#[inline(never)]
+fn lanes(l: &[u8], at: usize) -> u8x32 {
+    let mut a = [b' '; 32];
+    if let Some(b) = l.get(at..at.plus(32)) {
+        a.copy_from_slice(b);
+    } else if let Some(b) = l.get(at..) {
+        if let Some(a) = a.get_mut(..b.len()) {
+            a.copy_from_slice(b);
+        }
+    }
+    u8x32::from_array(a)
 }
 
 /// Where `pat` first occurs in `hay` at or after byte `from`, by the same plain scan.
 #[inline(never)]
 pub fn find(hay: &str, pat: &str, from: usize) -> Option<usize> {
     let (h, p) = (hay.as_bytes(), pat.as_bytes());
-    // The first two bytes rule out nearly every place before the whole of `pat` is compared.
-    let (c, d) = (p.first(), p.get(1));
-    let mut i = from;
-    while i <= h.len() {
-        if (c.is_none() || c == h.get(i)) && (d.is_none() || d == h.get(i.plus(1))) {
-            if let Some(t) = h.get(i..) {
-                if t.starts_with(p) {
-                    return Some(i);
-                }
-            }
+    let Some(c) = p.first() else { return if from <= h.len() { Some(from) } else { None } };
+    // Its first byte and, where it has two, its second rule out nearly every place, 32 at a time.
+    let d = p.get(1);
+    let mut at = from;
+    while at < h.len() {
+        let mut some = lanes(h, at).simd_eq(u8x32::splat(*c)).to_bitmask();
+        if let Some(d) = d {
+            some &= lanes(h, at.plus(1)).simd_eq(u8x32::splat(*d)).to_bitmask();
         }
-        i = i.plus(1);
+        while some != 0 {
+            let i = at.plus(some.trailing_zeros() as usize);
+            if stands(p, h, i) {
+                return Some(i);
+            }
+            some &= some.wrapping_sub(1);
+        }
+        at = at.plus(32);
     }
     None
 }
@@ -392,6 +511,7 @@ pub fn st(s: &str) -> String {
 pub fn lower(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
+        crate::math::calm();
         out.push(c.to_ascii_lowercase());
     }
     out

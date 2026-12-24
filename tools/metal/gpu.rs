@@ -55,6 +55,14 @@ struct Emitter {
     pad: f32,
 }
 
+/// The weather, for the build in ../gpu (its air.h).
+#[repr(C)]
+struct Air {
+    wind: F4,
+    more: [f32; 5],
+    marks: [u32; 3],
+}
+
 #[repr(C)]
 struct Blob {
     bytes: *const c_void,
@@ -138,7 +146,7 @@ fn material(m: &Material, tex: Place) -> RawMat {
             xyz(m.edge, m.rough_var.to_f32()),
             xyz(tex.0, tex.1.to_f32()),
             xyz(m.sss_radius, f32::from_bits(m.rest)),
-            xyz(m.sss_color, 0.0),
+            xyz(m.sss_color, f32::from_bits(m.ti[3] as u32 | (m.ti[4] as u32) << 16)),
             xyz(tex.2, m.fin as f32),
             xyz(tex.3, m.fin_k.to_f32()),
         ],
@@ -158,13 +166,13 @@ fn light(l: &RLight) -> [F4; 7] {
     ]
 }
 
-// Avoid silently turning a small object at a large world offset into a plane.
+// Avoid silently turning a small object at a large world offset into a line. One that only comes out
+// flat was thin already, as a plate turned by a hair, and looks the same.
 pub(super) fn check_bounds(lo: V3, hi: V3) -> Result<(), String> {
     let size = hi.sub(lo);
-    for axis in 0..3 {
-        if size.axis(axis) > size.max_comp() * 1e-9 && lo.axis(axis).to_f32() == hi.axis(axis).to_f32() {
-            return Err("Metal would flatten a mesh at these coordinates. Move the scene closer to the origin or use --cpu.".to_owned());
-        }
+    let lost = (0..3).filter(|&k| size.axis(k) > size.max_comp() * 1e-9 && lo.axis(k).to_f32() == hi.axis(k).to_f32()).count();
+    if lost > 1 {
+        return Err("Metal would flatten a mesh at these coordinates. Move the scene closer to the origin or use --cpu.".to_owned());
     }
     Ok(())
 }
@@ -222,20 +230,52 @@ pub(super) fn render(
     let mut hdri = [0; 4];
     for (i, img) in ctx.imgs.iter().enumerate() {
         let start = pixels.len();
-        if start.saturating_add(img.px.len()) > u32::MAX as usize {
+        let env = i + 1 == ctx.imgs.len() && !ctx.env.img.is_empty();
+        // Pictures on by UVs have smaller copies behind them, and so has the sky then, which needs none.
+        let px = if env { &img.px[..ctx.env.cdf.len()] } else { &img.px[..] };
+        if start.saturating_add(px.len()) > u32::MAX as usize {
             return Err("Metal texture index exceeds 32 bits".to_owned());
         }
-        let info = [img.w as u32, img.h as u32, start as u32, 0];
+        let info = [img.w as u32, img.h as u32, start as u32, px.len() as u32];
         images.push(info);
-        let env = i + 1 == ctx.imgs.len() && !ctx.env.img.is_empty();
         if env {
             hdri = info;
         }
-        pixels.extend(img.px.iter().enumerate().map(|(j, &p)| xyz(p, if env { ctx.env.cdf[j].to_f32() } else { 0.0 })));
+        pixels.extend(px.iter().enumerate().map(|(j, &p)| xyz(p, if env { ctx.env.cdf[j].to_f32() } else { 0.0 })));
     }
     if ctx.mats.iter().flat_map(|m| m.ti).any(|id| id as usize > images.len()) {
         return Err("missing texture referenced by a material".to_owned());
     }
+    // The pieces of the strands of fur, for the build in ../gpu: Metal gets none. Each is its start and
+    // radius, its way and how much that grows, then in bits the way of the strand at both ends, how
+    // dark it is there, and its material.
+    let mut hair: Vec<[F4; 3]> = Vec::with_capacity(ctx.hair.tris.len());
+    let way = |v: V3| {
+        let [x, y, z, _] = xyz(v, 0.0);
+        let k = 1.0 / (x.abs() + y.abs() + z.abs());
+        let out = (-z * k).max(0.0);
+        let f = |x: f32| ((x * k + out.copysign(x)) * 2047.0 + 2047.5) as u32;
+        f(x) | f(y) << 12
+    };
+    for (t, a) in ctx.hair.tris.iter().zip(&ctx.hair.attrs) {
+        let dark = xyz(a.n2, 0.0).map(|x| (x * 1023.0 + 0.5) as u32);
+        let looks = [way(a.n0) | a.mat << 24, way(a.n1) | (a.mat >> 8) << 24, dark[0] | dark[1] << 10 | dark[2] << 20 | (a.mat >> 16) << 30, a.edge];
+        hair.push([xyz(t.p0, t.e2.x.to_f32()), xyz(t.e1, t.e2.y.to_f32()), looks.map(f32::from_bits)]);
+    }
+    if !hair.is_empty() && materials.len() > 1 << 18 {
+        return Err("Metal supports up to 262144 materials in a scene with fur; use --cpu".to_owned());
+    }
+    let a = &ctx.air;
+    let mut air = Vec::new();
+    if a.lit || a.much > super::rl(0.0) || a.low > super::rl(0.0) || a.wet > super::rl(0.0) {
+        air.push(Air {
+            wind: xyz(a.wind, a.t.to_f32()),
+            more: [a.low.to_f32(), a.wet.to_f32(), a.unit.to_f32(), if ctx.env.img.is_empty() { 2.5 } else { 1.0 }, if a.rain { 0.85 } else { 0.45 }],
+            // Depths of samples take 1 GB at most.
+            marks: [a.lit as u32, materials.len() as u32 - 1, spp.min(64).min((1 << 28) / (w * h)).max(1) as u32],
+        });
+    }
+    let fall = ctx.fall.concat();
     let world = ctx.world;
     let (ground_z, ground_id) = ctx.ground.map_or((0.0, u32::MAX), |(z, id)| (z.to_f32(), id as u32));
     let cfg = Config {
@@ -271,12 +311,15 @@ pub(super) fn render(
         blob(&emitters),
         blob(&images),
         blob(&pixels),
+        blob(&hair),
+        blob(&air),
+        blob(&fall),
     ];
     let settings = [exposure as f32, rs.tonemap as f32, bloom, lens];
     let mut rgba = vec![0u8; w * h * 4];
     let mut timing = Timings { build_ms: 0.0, trace_ms: 0.0, finish_ms: 0.0, name: [0; 128] };
     let mut err = [0; 16384];
-    // SAFETY: all nine buffers are live and contain only contiguous initialized
+    // SAFETY: all twelve buffers are live and contain only contiguous initialized
     // scalar data. Bridge.m copies the inputs, waits for completion and returns
     // exactly width * height RGBA pixels before any of these values can be dropped.
     let status = unsafe {

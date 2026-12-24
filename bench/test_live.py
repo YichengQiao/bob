@@ -33,6 +33,7 @@ def find_bob():
 
 
 BOB = find_bob()
+WINDOWS = os.name == "nt"
 ONE = 'box1 = box(1) | mat("steel")\n'
 TWO = ONE + "ball = sphere(0.5, at=(2, 0, 0))\n"
 
@@ -131,7 +132,7 @@ class Live:
         env = dict(os.environ, BOB=bob, TMPDIR=self.temp, TEMP=self.temp, TMP=self.temp, HOME=self.temp)
         self.p = subprocess.Popen(
             [sys.executable, str(LIVE), self.script, "--json", "--no-open", *(["--port", "0"] if "--port" not in flags else []), *flags]
-            + (["--stdin"] if stdin else []),
+            + (["--stdin"] if stdin or WINDOWS else []),
             cwd=self.dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         line = self.p.stdout.readline()
         self.info = json.loads(line) if line else {}
@@ -174,7 +175,8 @@ class Live:
 
     def stop(self, sig=signal.SIGINT):
         if self.p.poll() is None:
-            self.p.send_signal(sig)
+            # Windows has only Ctrl+C for a whole console, and an end without cleaning up.
+            self.p.stdin.close() if WINDOWS else self.p.send_signal(sig)
         try:
             code = self.p.wait(10)
         finally:
@@ -183,8 +185,16 @@ class Live:
         for f in (self.p.stdin, self.p.stdout, self.p.stderr):
             f.close()
         left = [p.name for p in Path(self.temp).rglob("bob-live-*")]
-        shutil.rmtree(self.dir)
-        return code, left
+        # Windows keeps the folder of a program until it is quite gone, a moment after its end.
+        end = time.monotonic() + 5
+        while True:
+            try:
+                shutil.rmtree(self.dir)
+                return code, left
+            except PermissionError:
+                if not WINDOWS or time.monotonic() > end:
+                    raise
+            time.sleep(0.05)
 
 
 class Case(unittest.TestCase):
@@ -268,13 +278,16 @@ class Updates(Case):
     def test_new_save_stops_a_running_build(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        slow = os.path.join(d, "bob")
+        slow = os.path.join(d, "slow.py" if WINDOWS else "bob")
         with open(slow, "w") as f:
             f.write('#!%s\nimport os, sys, time\nsrc = sys.stdin.read()\n'
                     'if "slow" in src:\n    open(%r, "w").write(str(os.getpid())); time.sleep(60)\n'
                     'import subprocess\nsys.exit(subprocess.run([%r] + sys.argv[1:], input=src, text=True).returncode)\n'
                     % (sys.executable, d + "/pid", BOB))
         os.chmod(slow, 0o755)
+        if WINDOWS:
+            Path(d, "bob.cmd").write_text('@"%s" "%s" %%*\n' % (sys.executable, slow))
+            slow = os.path.join(d, "bob.cmd")
         v = self.live(ONE, bob=slow)
         v.until(lambda s: s["rev"] == 1)
         v.save("# slow\n" + ONE)
@@ -295,6 +308,10 @@ class Updates(Case):
 
     def gone(self, pid):
         for _ in range(100):
+            if WINDOWS:
+                if str(pid) not in subprocess.run(["tasklist"], stdin=subprocess.PIPE, capture_output=True, text=True).stdout.split():
+                    return
+                continue
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
@@ -318,7 +335,7 @@ class Updates(Case):
             self.assertEqual(v.ask("/render", "POST", bad, **ok)[0], 400, bad)
 
     def test_shutdown(self):
-        for how in ("SIGINT", "SIGTERM", "stdin"):
+        for how in ("stdin",) if WINDOWS else ("SIGINT", "SIGTERM", "stdin"):
             v = self.live(TWO, stdin=how == "stdin")
             v.until(lambda s: s["rev"] == 1)
             c = http.client.HTTPConnection("127.0.0.1", v.port, timeout=10)
@@ -330,11 +347,29 @@ class Updates(Case):
             self.assertEqual(v.stop(getattr(signal, how, signal.SIGINT)), (0, []), how)
             c.close()
 
+    def test_starter_gone(self):
+        """A program that started a preview with --stdin and died leaves neither the preview nor an open pipe."""
+        v = self.live(ONE)
+        v.until(lambda s: s["rev"] == 1)
+        start = ("import os, subprocess, sys\np = subprocess.Popen(sys.argv[1:], stdin=-1, stdout=-1, stderr=-1)\n"
+                 "sys.stdout.write(p.stdout.readline().decode())\nsys.stdout.flush()\nos._exit(0)\n")
+        r = subprocess.run([sys.executable, "-c", start, sys.executable, str(LIVE), v.script, "--json", "--no-open", "--port", "0", "--stdin"],
+                           env=dict(os.environ, BOB=BOB), stdin=subprocess.PIPE, capture_output=True, text=True, timeout=20)
+        v.port = int(json.loads(r.stdout)["url"].split(":")[2].strip("/"))
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            try:
+                v.state()
+            except (OSError, http.client.HTTPException):
+                return
+            time.sleep(0.05)
+        self.fail("the preview is still there")
+
     def test_second_start_finds_the_first(self):
         v = self.live(ONE)
         v.until(lambda s: s["rev"] == 1)
         out = subprocess.run([sys.executable, str(LIVE), v.script, "--json", "--no-open", "--port", str(v.port)],
-                             env=dict(os.environ, BOB=BOB), capture_output=True, text=True, timeout=20)
+                             env=dict(os.environ, BOB=BOB), stdin=subprocess.PIPE, capture_output=True, text=True, timeout=20)
         self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"url": v.url, "already_open": True}))
 
 
@@ -437,6 +472,31 @@ class Installed(unittest.TestCase):
                     r = subprocess.run([path, "x.pipe"], env=env, cwd="/", capture_output=True, text=True, timeout=20)
                     self.assertIn(want, r.stdout, (path, r.stderr))
 
+    def test_piped_install_runs_to_the_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            bin, tools = Path(d, "bin"), Path(d, "tools")
+            bin.mkdir(), tools.mkdir()
+            dummy = Path(d, "bob")
+            dummy.write_text("dummy\n")
+            for name, script in (("uname", '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n'),
+                                 ("docker", '#!/bin/sh\ncat >/dev/null\necho "bob 0"\n')):
+                p = tools / name
+                p.write_text(script)
+                p.chmod(0o755)
+            env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"], HOME=d,
+                       BOB_DIR=str(bin), BOB_SKILL_DIR=str(Path(d, "skill")), BOB_NATIVE="0",
+                       BOB_URL=dummy.as_uri(), BOB_DIST_URL=dummy.as_uri(),
+                       BOB_SKILL_URL=(ROOT / "skills" / "bob" / "SKILL.md").as_uri(),
+                       BOB_MCP_URL=(ROOT / "tools" / "mcp" / "bob-mcp.py").as_uri(),
+                       BOB_LIVE_URL=(ROOT / "tools" / "live").as_uri())
+            text = (ROOT / "tools" / "install.sh").read_text()
+            # bash, not sh: dash on Linux reads 8 KB ahead, which would hide the bug
+            r = subprocess.run(["bash"], input=text, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("installed in", r.stdout)
+            for name in ("bob", "bob-mcp.py", "bob-live"):
+                self.assertTrue((bin / name).exists(), name)
+
 
 class Reading(unittest.TestCase):
     def test_hints(self):
@@ -474,6 +534,7 @@ class Browser(Case):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+@unittest.skipIf(WINDOWS, "uses shell scripts")
 class Window(unittest.TestCase):
     def test_app_window_and_fallback(self):
         spec = importlib.util.spec_from_file_location("bob_live_w", LIVE)

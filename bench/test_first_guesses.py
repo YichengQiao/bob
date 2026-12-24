@@ -35,6 +35,15 @@ class FirstGuesses(unittest.TestCase):
         self.assertEqual(self.bounces(s % ("gold", "")), 6)
         self.assertEqual(self.bounces(s % ("water", ", bounces=3")), 3)
 
+    def test_a_picture_type_bob_cannot_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            for f, ok in [("a.jpg", False), ("a.mp4", False), ("a.exr", False), ("a.JPG", False), ("a.png.tmp", True), ("a.b/c", False), ("noext", True), ("a.PNG", True)]:
+                p = os.path.join(d, f)
+                r = bob("--size", "8x8", "--spp", "1", "--render", p, src="a = box(1,1,1)")
+                self.assertEqual((r.returncode == 0, os.path.exists(p)), (ok, ok), f + r.stderr)
+                if f.endswith(("jpg", "mp4", "exr")):
+                    self.assertIn(".y4m", r.stderr)
+
     def test_gif_keeps_its_time(self):
         for frames, fps, want in ((24, 12, 200), (30, 30, 100), (24, 24, 100)):
             with tempfile.TemporaryDirectory() as d:

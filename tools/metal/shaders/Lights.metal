@@ -68,6 +68,30 @@ inline LightSample sample_light(const device Light &l, float3 p, thread Rng &rng
     return {wi, dist - 1e-4f, l.color.xyz * intensity, 0.0f};
 }
 
+// About how much light a source sends to p on a surface that faces n, or that takes light from all
+// round, with nothing in the way: never 0 where sample_light and the surface could give some.
+inline float light_guess(const device Light &l, float3 p, float3 n, bool round) {
+    uint kind = uint(l.pos.w);
+    float bright = l.color.x + l.color.y + l.color.z;
+    if (kind == 3u) return bright * l.color.w * (round ? 1.0f : saturate(sqrt(2.0f * sun_cap(l)) - dot(n, l.dir.xyz)));
+    float3 d = l.pos.xyz - p;
+    float reach = l.tangent.w;
+    float power = l.color.w * bright / (4.0f * PI);
+    if (kind == 2u) {
+        // All of it shines to one side of its plane.
+        float cosine = -dot(d, l.dir.xyz);
+        if (cosine <= 0.0f) return 0.0f;
+        reach = 0.5f * length(float2(l.dir.w, l.shape.z));
+        power = (l.le.x + l.le.y + l.le.z) * l.dir.w * l.shape.z * (cosine + 0.1f*reach) / sqrt(dot(d, d) + reach*reach);
+    }
+    float dist2 = max(dot(d, d), 1e-8f) + reach*reach, dist = sqrt(dist2);
+    if (kind == 1u) {
+        float s = saturate((-dot(d, l.dir.xyz) / dist - l.shape.x) / max(l.shape.y - l.shape.x, 1e-6f));
+        power *= 0.02f + s;
+    }
+    return power / dist2 * (round ? 1.0f : saturate((dot(n, d) + reach) / dist));
+}
+
 // For MIS when a BSDF ray hits a source, return the competing light PDF.
 // The radiance is l.le.xyz times `shape`, and the caller handles camera visibility.
 inline float hit_light(const device Light &l, float3 o, float3 d, float tmax, float seg_t, thread float &shape) {
@@ -186,21 +210,22 @@ inline float3 sample_env(constant World &w, thread Rng &rng, const device float4
     return float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
 }
 
+// How much fog, this thick and thinning out this high up, a ray meets on its first t metres.
+inline float murk(float thick, float high, float3 o, float3 d, float t) {
+    if (high <= 0.0f) return thick * t;
+    // Integrate from the lower endpoint. This keeps exp(-a) bounded
+    // even for downward rays that never encounter geometry.
+    float lowerZ = o.z + min(d.z, 0.0f) * t;
+    float a = abs(d.z) * t / high;
+    float integral = a < 1e-3f ? t * (1.0f - 0.5f * a + a*a / 6.0f)
+                              : (1.0f - exp(-a)) * high / abs(d.z);
+    return thick * integral * exp(clamp(-lowerZ / high, -80.0f, 80.0f));
+}
+
 inline void fog(constant World &w, float3 o, float3 d, float tmax,
                 thread float3 &radiance, thread float3 &beta) {
     if (w.bottom.w <= 0.0f) return;
-    float depth = w.bottom.w * tmax;
-    if (w.fog.w > 0.0f) {
-        // Integrate from the lower endpoint. This keeps exp(-a) bounded
-        // even for downward rays that never encounter geometry.
-        float h = w.fog.w;
-        float lowerZ = o.z + min(d.z, 0.0f) * tmax;
-        float a = abs(d.z) * tmax / h;
-        float integral = a < 1e-3f ? tmax * (1.0f - 0.5f * a + a*a / 6.0f)
-                                  : (1.0f - exp(-a)) * h / abs(d.z);
-        depth = w.bottom.w * integral * exp(clamp(-lowerZ / h, -80.0f, 80.0f));
-    }
-    float tr = exp(-min(80.0f, depth));
+    float tr = exp(-min(80.0f, murk(w.bottom.w, w.fog.w, o, d, tmax)));
     float3 color = w.horizon.w > 0.0f ? sky(w, unit(float3(d.xy, max(d.z, 0.03f))))
                                       : w.fog.xyz * w.top.w;
     radiance += beta * color * (1.0f - tr);
