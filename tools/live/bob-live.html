@@ -360,7 +360,7 @@ function build(buf, hints) {
     const x = ((g.nodes[n.i].extensions || {}).EXT_mesh_gpu_instancing || {}).attributes;
     if (x) {
       const [T, R, S] = ['TRANSLATION', 'ROTATION', 'SCALE'].map(k => x[k] === undefined ? null : g.read(x[k]));
-      n.copies = []; const c = (T || S).length / 3 || R.length / 4;
+      n.copies = []; const c = g.accessors[Object.values(x)[0]].count;
       for (let k = 0; k < c; k++) n.copies.push(trs(T ? at3(T, k) : [0, 0, 0], R ? R.slice(k * 4, k * 4 + 4) : [0, 0, 0, 1], S ? at3(S, k) : [1, 1, 1]));
       n.tris *= c;
     }
