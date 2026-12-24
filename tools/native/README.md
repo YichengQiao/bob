@@ -9,9 +9,14 @@ python3 tools/native/build.py macos        # target/bob-macos-arm64, with Metal,
 python3 tools/native/build.py macos-intel  # target/bob-macos-x86_64, on the processor alone, on a Mac
 ```
 
-It needs Python 3.9 and a stable Rust with the target (`rustup target add x86_64-pc-windows-gnu`); on a Mac also
-Xcode's Command Line Tools. For Windows it fetches the import libraries (`rust-mingw`) from
-static.rust-lang.org and checks their checksum.
+It needs Python 3.9 and Rust 1.97 with the target (`rustup target add x86_64-pc-windows-gnu`) and the source of its
+standard library (`rustup component add rust-src`); on a Mac also Xcode's Command Line Tools. For Windows it needs
+`llvm-dlltool` (in LLVM's package), and it fetches the import libraries (`rust-mingw`) from static.rust-lang.org and
+checks their checksum.
+
+The standard library is compiled along with Bob, without its parts that print a backtrace, which no panic of Bob's
+shows. That takes about 150 KB off each program. Cargo does this only behind a `-Z` flag, which may change with the
+version of Rust: the release workflow names the one it uses.
 
 | File | What it is |
 |---|---|
@@ -19,6 +24,7 @@ static.rust-lang.org and checks their checksum.
 | [elementary.rs](elementary.rs) | Rattle's sine, logarithm and so on in Rust, bit for bit; those of other systems differ in the last bit |
 | [compare.py](compare.py) | Whether a program gives what the Linux file gives, byte for byte |
 | [test_program.py](test_program.py) | Names of files, encodings, patterns, exit codes, Ctrl+C |
+| [test_panic.py](test_panic.py) | A panic prints its line and ends with the exit code 101 |
 | [test_install.py](test_install.py) | Both installers against a release in a local folder |
 
 ## On a release

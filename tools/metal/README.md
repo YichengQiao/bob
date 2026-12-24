@@ -8,8 +8,8 @@ puts on Apple Silicon Macs; how it is built and tested is in [tools/native](../n
 
 Use an Apple Silicon Mac with macOS 13 or later and a GPU that supports Metal ray tracing.
 The build needs Xcode Command Line Tools with a recent macOS SDK, arm64 Python 3.9+
-and a recent stable Rust compiler with its `aarch64-apple-darwin` standard library.
-The build was tested with Rust 1.88, 1.98 and 1.99 on macOS 27.
+and Rust with its `aarch64-apple-darwin` standard library and the source of that
+(`rustup component add rust-src`). The releases are built with Rust 1.97.
 Run these commands from the Bob checkout.
 
 ```sh

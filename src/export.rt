@@ -546,6 +546,7 @@ fn zip(files: [(&str, &str); 3]) -> Vec<u8> {
 // ------------------------------------------------------------------ glTF
 
 /// The colour of a material where Bob's procedural shaders are unknown: the pattern's mean.
+#[inline(never)]
 fn mean_color(mt: &Material) -> V3 {
     if mt.shader.is_empty() { mt.color } else { mt.color.add(mt.color2).mul(rl(0.5)) }
 }
@@ -1441,7 +1442,7 @@ fn quat_look(d: V3) -> [Real; 4] {
     if r.len() < rl(1e-6) {
         r = vf(1.0, 0.0, 0.0);
     }
-    let r = r.norm();
+    let r = r.norm_in();
     let u = r.cross(f);
     quat_of(r, u, f.neg())
 }

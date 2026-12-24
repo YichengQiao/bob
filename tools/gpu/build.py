@@ -5,8 +5,8 @@
     python3 tools/gpu/build.py windows     target/bob-gpu.exe; `linux windows` makes both
     python3 tools/gpu/build.py --standin   and libstandin.so or standin.dll, for the checks without a card
 
-Needs Linux with rustc, clang and lld (18 or later); no card, no CUDA, no ROCm. For Windows also
-`rustup target add x86_64-pc-windows-gnu`. Set CLANG to name another clang, BOB_AMD_ARCH to build for fewer
+Needs Linux with rustc, cargo, clang and lld (18 or later); no card, no CUDA, no ROCm. Also `rustup component
+add rust-src`, and for Windows `rustup target add x86_64-pc-windows-gnu` and llvm-dlltool. Set CLANG to name another clang, BOB_AMD_ARCH to build for fewer
 kinds of AMD card: names that are first in a line of AMD below.
 """
 import importlib.util
@@ -41,6 +41,8 @@ AMD = [dict(gfx900=0x2c, gfx902=0x2d, gfx904=0x2e, gfx909=0x31, gfx90c=0x32), di
        dict(gfx1030=0x36, gfx1031=0x37, gfx1032=0x38, gfx1033=0x39, gfx1034=0x3e, gfx1035=0x3d, gfx1036=0x45),
        dict(gfx1100=0x41), dict(gfx1101=0x46), dict(gfx1102=0x47), dict(gfx1103=0x44), dict(gfx1150=0x43, gfx1152=0x55, gfx1153=0x58),
        dict(gfx1151=0x4a), dict(gfx1200=0x48, gfx1201=0x4e)]
+# Kinds with nearly the code of another one, and which. Of their code only the difference is in the program.
+NEAR = dict(gfx908="gfx906", gfx1101="gfx1100", gfx1102="gfx1100", gfx1103="gfx1100", gfx1151="gfx1150")
 
 FLAGS = ["-std=c++17", f"-I{HERE / 'include'}", "-O3", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function",
          "-fno-strict-aliasing", "-fno-math-errno"]
@@ -75,17 +77,53 @@ def amd(arch, out, *flags):
 
 
 def packed(data):
-    """The size, then zlib data: `unpacked` in bridge.rs."""
-    return struct.pack("<I", len(data)) + zlib.compress(data, 9)
+    """The size, then zlib data: `unpacked` in bridge.rs. zopfli, if it is there, makes that some 4 % smaller."""
+    small = zlib.compress(data, 9)
+    if shutil.which("zopfli"):
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(data)
+            f.flush()
+            small = subprocess.run(["zopfli", "--zlib", "--i5", "-c", f.name], stdout=subprocess.PIPE, check=True).stdout
+        if zlib.decompress(small) != data:
+            raise ValueError("zopfli's data does not unpack to what it was")
+    return struct.pack("<I", len(data)) + small
+
+
+def difference(code, near):
+    """What makes `code` from `near`, for `differing` in bridge.rs: runs that each start with a number of new bytes, then
+    say where in `near` to go on and for how many bytes, and then have the new bytes. An instruction has 4 or 8 bytes."""
+    places = {}
+    for i in range(0, len(near) - 7, 4):
+        places.setdefault(near[i:i + 8], []).append(i)
+    runs, at, new, shift = [], 0, 0, 0
+    while at < len(code):
+        most, best = 0, 0
+        # Where the last run would go on, then the nearest places with the same 8 bytes.
+        for i in [at + shift, *sorted(places.get(code[at:at + 8], []), key=lambda i: abs(i - at - shift))[:8]]:
+            n = 0
+            while i >= 0 and code[at + n:at + n + 4] == near[i + n:i + n + 4] and at + n < len(code):
+                n += min(4, len(code) - at - n)
+            if n > most:
+                most, best = n, i
+        if most >= 16:
+            runs += [struct.pack("<III", at - new, best, most) + code[new:at]]
+            shift = best - at
+            at = new = at + most
+        else:
+            at += 4
+    return b"".join(runs) + struct.pack("<III", len(code) - new, 0, 0) + code[new:]
 
 
 def bundle(codes, out):
-    """The code for every kind of card, for `object` in bridge.rs: first a list of name, number, place and end."""
-    head, body = [], b""
-    start = 4 + 20 * sum(len(kinds) for kinds, _ in codes)
+    """The code for every kind of card, for `object` in bridge.rs: first a list of name, number, place, end and the name
+    of the kind that it differs from, if any."""
+    head, body, whole = [], b"", {next(iter(kinds)): code for kinds, code in codes}
+    start = 4 + 28 * sum(len(kinds) for kinds, _ in codes)
     for kinds, code in codes:
-        at, body = start + len(body), body + packed(code)
-        head += [struct.pack("<8sIII", name.encode(), number, at, start + len(body)) for name, number in kinds.items()]
+        near = NEAR.get(next(iter(kinds)), "")
+        near = near if near in whole else ""
+        at, body = start + len(body), body + packed(difference(code, whole[near]) if near else code)
+        head += [struct.pack("<8sIII8s", name.encode(), number, at, start + len(body), near.encode()) for name, number in kinds.items()]
     out.write_bytes(struct.pack("<I", len(head)) + b"".join(head) + body)
 
 
@@ -99,10 +137,11 @@ def kernels(work, jobs):
             waits += [pool.submit(amd, a, work / f"{name}.{a}.o", *flags) for a in map(next, map(iter, kinds))]
         for w in waits:
             w.result()
-    for name in SETS:
-        bundle([(k, (work / f"{name}.{next(iter(k))}.o").read_bytes()) for k in kinds], work / f"{name}.amd")
-    for path in work.glob("*.ptx"):
-        path.write_bytes(packed(path.read_bytes()))
+    with ThreadPoolExecutor(jobs) as pool:
+        waits = [pool.submit(bundle, [(k, (work / f"{name}.{next(iter(k))}.o").read_bytes()) for k in kinds], work / f"{name}.amd") for name in SETS]
+        waits += [pool.submit(lambda path: path.write_bytes(packed(path.read_bytes())), path) for path in work.glob("*.ptx")]
+        for w in waits:
+            w.result()
 
 
 def edit(path, *changes):
@@ -227,7 +266,7 @@ def standin(work, target, out):
         subprocess.run([*clang(), f"--target={target.replace('pc-windows-gnu', 'w64-mingw32')}", *FLAGS, "-DCALLED=inline", "-fPIC", f"-DSTANDIN=standin_{name}", *flags,
                         *os.environ.get("BOB_STANDIN_FLAGS", "").split(), "-c", HERE / "standin.cpp", "-o", objects[-1]], check=True)
     shutil.copy(HERE / "standin.rs", work / "main.rs")
-    native.compile(work, target, out, "--crate-type=cdylib", *(f"-Clink-arg={o}" for o in objects), "-lm")
+    native.compile(work, target, out, "--crate-type=cdylib", *(f"-Clink-arg={o}" for o in objects), "-lm", std=False)
 
 
 if __name__ == "__main__":

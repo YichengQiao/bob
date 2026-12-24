@@ -160,7 +160,7 @@ models as the Linux program, byte for byte, and passes the other tests. A separa
 
 ## What are the system requirements?
 
-- One program of about 1.2 MB (1,159,280 bytes on Linux), no libraries to install and no extra data files.
+- One program of about 1.2 MB (1,146,937 bytes on Linux), no libraries to install and no extra data files.
 - On Intel and AMD, a processor with AVX2: from about 2013 on.
 - Modeling is light. On Bob's published benchmark set (4-core machine) peak memory
   was 1.91 MB on average, and 1.2 to 3.5 MB per part.

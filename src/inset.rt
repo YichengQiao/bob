@@ -50,13 +50,13 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
         norm.put(n);
         let mut j = 0;
         while j < k {
-            let k = if j.plus(1) < f.len() { j.plus(1) } else { 0 };
+            let k = if j.up() < f.len() { j.up() } else { 0 };
             let (p, q) = ((*f.at(j)), (*f.at(k)));
             e.put(Rim(p as usize, b.plus(k), fi, 0));
             keys.put(if p < q { pkey(p, q) } else { pkey(q, p) });
-            j = j.plus(1);
+            j = j.up();
         }
-        fi = fi.plus(1);
+        fi = fi.up();
     }
     let nh = e.len();
     let ord = sort_order(&keys);
@@ -64,9 +64,9 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
     let mut ok = true;
     let mut i = 0;
     while i < nh {
-        let mut j = i.plus(1);
+        let mut j = i.up();
         while j < nh && *keys.at(*ord.at(j)) == *keys.at(*ord.at(i)) {
-            j = j.plus(1);
+            j = j.up();
         }
         let (a, b) = (*ord.at(i), *ord.at(j.minus(1)));
         if j.minus(i) == 2 && e.at(a).0 != e.at(b).0 {
@@ -81,7 +81,7 @@ pub fn half_edges(m: &Mesh, sel: &str) -> (Vec<Rim>, bool) {
             ok = false;
             while i < j {
                 e.at_mut(*ord.at(i)).3 = nh;
-                i = i.plus(1);
+                i = i.up();
             }
         }
         i = j;
@@ -235,6 +235,7 @@ pub fn inset_faces(m: &mut Mesh, sel: &str, amt: Real, depth: Real) -> Result<()
 }
 
 /// The borders and the inner faces of the side with the outline edges hs; false without room.
+#[inline(never)]
 fn inset_side(m: &mut Mesh, e: &Vec<Rim>, hs: &Vec<u32>, seen: &mut Vec<bool>, n: V3, amt: Real, depth: Real) -> bool {
     let first = m.verts.len();
     let mut rings: Vec<Vec<V3>> = Vec::new();
@@ -282,6 +283,7 @@ fn inset_side(m: &mut Mesh, e: &Vec<Rim>, hs: &Vec<u32>, seen: &mut Vec<bool>, n
 /// The border along the outline l, with its inner corners in `corners` and as the last vertices of
 /// m; false when it has no room. `lines` has the inner edges of the side's other outlines, and o is the
 /// origin of the side's plane.
+#[inline(never)]
 fn border(m: &mut Mesh, l: &Vec<u32>, corners: &mut Vec<V3>, lines: &mut Vec<(P, P)>, o: V3, n: V3, amt: Real, depth: Real) -> bool {
     let x = perp(n);
     let y = n.cross(x);

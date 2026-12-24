@@ -324,21 +324,38 @@ fn unpacked(file: &[u8]) -> Vec<u8> {
     crate::uv::inflate(&file[4..], u32::from_le_bytes([file[0], file[1], file[2], file[3]]) as usize)
 }
 
+/// The code that differs from `near` by these runs, each of which has a number of new bytes, then where in `near` to go
+/// on and for how many bytes, then the new bytes.
+fn differing(runs: &[u8], near: &[u8]) -> Vec<u8> {
+    let (mut code, mut runs) = (Vec::with_capacity(near.len()), runs);
+    while runs.len() >= 12 {
+        let [new, from, n] = [0, 4, 8].map(|i| u32::from_le_bytes([runs[i], runs[i + 1], runs[i + 2], runs[i + 3]]) as usize);
+        code.extend_from_slice(&runs[12..12 + new]);
+        code.extend_from_slice(&near[from..from + n]);
+        runs = &runs[12 + new..];
+    }
+    code
+}
+
 /// The code for one kind of AMD card, as gfx1036 or gfx90a:sramecc+:xnack-. Many kinds share their code but for
-/// the kind's name and number in it. The file begins with a list: name, number, place and end of the packed code.
+/// the kind's name and number in it. The file begins with a list: name, number, place and end of the packed code, and
+/// the name of the kind that this code is only the difference from, if any.
 fn object(file: &[u8], kind: &str) -> Result<Vec<u8>, String> {
     let kind = kind.split(':').next().unwrap_or_default();
     let number = |at: usize| u32::from_le_bytes([file[at], file[at + 1], file[at + 2], file[at + 3]]);
-    let of = |i: usize| text(&file[4 + i * 20..12 + i * 20]);
-    let all = number(0) as usize;
-    let Some(i) = (0..all).find(|&i| of(i) == kind) else {
+    let word = |at: usize| text(&file[at..at + 8]);
+    let find = |kind: &str| (0..number(0) as usize).map(|i| 4 + i * 28).find(|&at| word(at) == kind);
+    let part = |at: usize| unpacked(&file[number(at + 12) as usize..number(at + 16) as usize]);
+    let Some(at) = find(kind) else {
         return Err(if kind.is_empty() { "the driver does not say what kind of card it is".to_owned() }
             else { format!("this kind of AMD card ({kind}) has no kernels in this build") });
     };
-    let at = 12 + i * 20;
-    let mut code = unpacked(&file[number(at + 4) as usize..number(at + 8) as usize]);
+    let mut code = part(at);
+    if let Some(near) = find(&word(at + 20)) {
+        code = differing(&code, &part(near));
+    }
     // In the head of the file, and in its note about the target.
-    code[48] = number(at) as u8;
+    code[48] = number(at + 8) as u8;
     let name = b"amdgcn-amd-amdhsa--gfx";
     if let Some(n) = code.windows(name.len()).position(|w| w == name) {
         let n = n + name.len() - 3;

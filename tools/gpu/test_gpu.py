@@ -1,5 +1,7 @@
 """Pictures of target/bob-gpu against those of its own --cpu. Without a card, after `build.py --standin`:
 BOB_GPU_LIB=target/libstandin.so python3 tools/gpu/test_gpu.py"""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -139,6 +141,28 @@ render(size=(86,86) if t < 0.1 else (16,12),shutter=1,fps=10,ground=false,denois
                 self.assertEqual(made[0].count(first.encode()), 1)
                 made[0][48] = number
                 self.assertEqual(made[0].replace(first.encode(), last.encode()), made[1], last)
+
+    def test_the_driver_gets_the_code_as_compiled(self):
+        # For every kind of AMD card and every set of kernels, byte for byte, also where the program has only a difference.
+        if "BOB_GPU_LIB" not in os.environ or not shutil.which(build.clang()[0]):
+            self.skipTest("needs the stand-in and clang")
+        scripts = {"kernels": "p = box(1)\n", "fur": "p = sphere(1) | fur(length=0.1, density=0.1)\n", "air": "p = box(1)\nrain(1)\n"}
+        with TemporaryDirectory() as d, ThreadPoolExecutor(os.cpu_count()) as pool:
+            made = {(s, first): pool.submit(build.amd, first, Path(d) / f"{s}.{first}", *flags)
+                    for s, flags in build.SETS.items() for first in map(next, map(iter, build.AMD))}
+            for (s, first), wait in made.items():
+                wait.result()
+                want = (Path(d) / f"{s}.{first}").read_bytes()
+                for kind, number in next(k for k in build.AMD if first in k).items():
+                    with self.subTest(set=s, kind=kind):
+                        r = subprocess.run([BOB, "eval", "-", "-q", "--gpu", "--size", "8x8", "--spp", "1", "--render", f"{d}/a.png"], text=True, capture_output=True,
+                                           input=scripts[s], env={**os.environ, "BOB_GPU_API": "hip", "BOB_STANDIN_KIND": kind, "BOB_STANDIN_SAVE": d})
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        got = Path(d) / s
+                        named = bytearray(want.replace(b"amdhsa--" + first.encode(), b"amdhsa--" + kind.encode()))
+                        named[48] = number
+                        self.assertEqual(hashlib.sha256(got.read_bytes()).digest(), hashlib.sha256(named).digest())
+                        got.unlink()
 
     def test_a_batch_is_shared_by_two_processes(self):
         with TemporaryDirectory() as d:

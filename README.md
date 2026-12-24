@@ -5,7 +5,7 @@
 </picture>
 </h1>
 
-**A 3D modeling, lighting and rendering engine for AI agents.** One 1.16 MB file, no dependencies.
+**A 3D modeling, lighting and rendering engine for AI agents.** One 1.15 MB file, no dependencies.
 
 > **Bob is built for AI agents.** You tell your agent what you want; it writes a short Bob script,
 > reads the checks Bob sends back, fixes its own mistakes and hands you the model, picture or video.
@@ -15,7 +15,7 @@
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 
-- **Small:** one static binary of 1,159,280 bytes, no dependencies.
+- **Small:** one static binary of 1,146,937 bytes, no dependencies.
 - **Fast:** on Bob's 31-part benchmark set, up to 409x faster than Blender (218x on average) and
   up to 3.1x faster than Sculta (2.0x on average) ([numbers and limits](#benchmarks)). Many cuts
   on one big part stay fast: a 384x192 sphere with 268 overlapping crater cuts builds in about 2 s,
@@ -293,7 +293,7 @@ it is not the same job. Every engine starts, builds the part and saves a GLB.
 | Modeling step only | 1.03 ms | 2.60 ms (2.5x slower) | 31.4 ms (30x slower) |
 | Peak memory | 1.83 MB | 6.18 MB (3.4x more) | 219 MB (120x more) |
 | Cold start | 0.94 ms | 1.81 ms | 452 ms |
-| Program size | 1.16 MB | 4.06 MB | 149 MB, plus 467 MB of libraries |
+| Program size | 1.15 MB | 4.06 MB | 149 MB, plus 467 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 

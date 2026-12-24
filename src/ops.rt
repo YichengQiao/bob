@@ -111,7 +111,7 @@ pub fn select_edges(m: &Mesh, sel: &str) -> Vec<(V3, V3, V3, V3)> {
         }
         let pa = (*m.verts.at(e.a as usize));
         let pb = (*m.verts.at(e.b as usize));
-        let d = pb.sub(pa).norm();
+        let d = pb.sub(pa).norm_in();
         // Sculta counts an edge as vertical up to about 45 degrees from the z axis
         // (|dz| >= 0.7), so the slanted side edges of a pyramid or frustum qualify.
         let vertical = d.z.abs() >= rl(0.7 - 1e-9);
@@ -399,7 +399,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
             let mut shared = 0usize;
             for (x, y) in [(qa, pa), (qa, pb), (qb, pa), (qb, pb)] {
                 if near(*x, *y, tol) {
-                    shared = shared.up();
+                    shared = shared.plus(1);
                 }
             }
             let q = qb.sub(*qa);
@@ -439,7 +439,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
             for (n, w) in bevel_planes(*pa, *pb, *n1, *n2, (*ws.at(k)).0, (*ws.at(k)).1, segs) {
                 clip_convex(&mut polys, n, w);
             }
-            k = k.up();
+            k = k.plus(1);
         }
         if segs == 1 {
             // Chamfer corners: where three chamfered edges meet, cut the
@@ -454,7 +454,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                     ends.put((*pa, d.mul(1.0 / l), wk));
                     ends.put((*pb, d.mul(-1.0 / l), wk));
                 }
-                k = k.up();
+                k = k.plus(1);
             }
             let mut used = filled(ends.len(), false);
             let mut i = 0;
@@ -470,7 +470,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                             dirs.put(ends[j].1);
                             w = fmin(w, ends[j].2);
                         }
-                        j = j.up();
+                        j = j.plus(1);
                     }
                     if dirs.len() == 3 {
                         let p0 = v.add(dirs[0].add(dirs[1]).mul(w));
@@ -487,7 +487,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                     }
                     discard(dirs);
                 }
-                i = i.up();
+                i = i.plus(1);
             }
             discard(used);
             discard(ends);
@@ -560,7 +560,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
         let (pa, pb, n1, n2) = (*es.at(k));
         let (w1, w2) = (*ws.at(k));
         fills.put(ray.inside(pa.add(pb).mul(rl(0.5)).add(n1.sub(n2).mul(fmin(w1, w2) * 0.01))));
-        k = k.up();
+        k = k.plus(1);
     }
     // Where a cut edge runs on along a flat face into one other cut edge, turning less than
     // 45 degrees toward the side being cut (around a hole, say), each edge's cutter, run on
@@ -582,7 +582,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                 (*link.at_mut(a)) = if (*link.at(a)) == usize::MAX { b } else { usize::MAX - 1 };
             }
         }
-        a = a.up();
+        a = a.plus(1);
     }
     discard(at);
     discard(by);
@@ -592,7 +592,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
         if b < n.times(2) && !((*link.at(b)) == a && !(*fills.at(a / 2)) && !(*fills.at(b / 2)) && bends_in(&es, a, b) && bends_in(&es, b, a)) {
             (*link.at_mut(a)) = usize::MAX;
         }
-        a = a.up();
+        a = a.plus(1);
     }
     // Chains of linked edges, from an end without a link or around a loop, as codes
     // 2k + forward: edge k run from pa to pb or back.
@@ -601,7 +601,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     let mut s = 0;
     while s < n {
         if (*done.at(s)) {
-            s = s.up();
+            s = s.plus(1);
             continue;
         }
         // Back to the chain's first edge; at = the end it is entered by.
@@ -651,7 +651,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
             cutters.put((c, fill, o, r));
         }
         discard(ch);
-        s = s.up();
+        s = s.plus(1);
     }
     discard(es);
     discard(ws);
@@ -1270,7 +1270,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
                 part.at_mut(r.0).x = rl(1.0);
             }
         }
-        h = h.up();
+        h = h.plus(1);
     }
     let mut out: Option<BoxMesh> = None;
     for _ in 0..20 {
@@ -1287,7 +1287,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
                     if k == c { break; }
                 }
             }
-            h = h.up();
+            h = h.plus(1);
         }
         // Points of the bad triangles, and the ends of edges that turned round.
         let mut bad: Vec<V3> = Vec::new();
@@ -1307,7 +1307,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
                 let mut n = 1;
                 let mut k = next_sharp(&e, &sharp, h);
                 while k > h {
-                    n = n.up();
+                    n = n.plus(1);
                     k = next_sharp(&e, &sharp, k);
                 }
                 let mut s = 0;
@@ -1315,7 +1315,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
                     calm();
                     if h < r.3 {
                         patch_at(&mut o, &e, &sharp, &pos, segs, h, s, 0);
-                        patch_at(&mut o, &e, &sharp, &pos, segs, h, s.up(), 0);
+                        patch_at(&mut o, &e, &sharp, &pos, segs, h, s.plus(1), 0);
                         patch_at(&mut o, &e, &sharp, &pos, segs, r.3, segs.minus(s).minus(1), 0);
                         patch_at(&mut o, &e, &sharp, &pos, segs, r.3, segs.minus(s), 0);
                         close(&mut o, 4);
@@ -1323,32 +1323,32 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
                     // Rows of the patch between three corners, from the first of its edges.
                     let mut u = 0;
                     while k == h && n == 3 && s.plus(u) < segs {
-                        patch_at(&mut o, &e, &sharp, &pos, segs, h, s.up(), u);
+                        patch_at(&mut o, &e, &sharp, &pos, segs, h, s.plus(1), u);
                         patch_at(&mut o, &e, &sharp, &pos, segs, h, s, u);
-                        patch_at(&mut o, &e, &sharp, &pos, segs, h, s, u.up());
+                        patch_at(&mut o, &e, &sharp, &pos, segs, h, s, u.plus(1));
                         let mut c = 3;
-                        if s.plus(u).up() < segs {
-                            patch_at(&mut o, &e, &sharp, &pos, segs, h, s.up(), u.up());
+                        if s.plus(u).plus(1) < segs {
+                            patch_at(&mut o, &e, &sharp, &pos, segs, h, s.plus(1), u.plus(1));
                             c = 4;
                         }
                         close(&mut o, c);
-                        u = u.up();
+                        u = u.plus(1);
                     }
-                    s = s.up();
+                    s = s.plus(1);
                 }
                 if k == h && n > 3 {
                     // One face between more than three.
                     let mut s = 0;
                     while s < n.times(segs) {
                         patch_at(&mut o, &e, &sharp, &pos, segs, k, s.modulo(segs), 0);
-                        s = s.up();
+                        s = s.plus(1);
                         if s.modulo(segs) == 0 { k = next_sharp(&e, &sharp, k); }
                     }
                     close(&mut o, s);
                     if let Some(f) = o.faces.last_mut() { f.reverse(); }
                 }
             }
-            h = h.up();
+            h = h.plus(1);
         }
         if bad.is_empty() {
             add_sides(&e, &norm, &pos, &mut o, &mut bad);
@@ -1390,7 +1390,7 @@ fn bevel_split(m: &Mesh, w: Real, segs: usize, eps: Real) -> Option<BoxMesh> {
                     at = h;
                     l = d;
                 }
-                h = h.up();
+                h = h.plus(1);
             }
             let v = e.at(at).0;
             if !(*hit.at(v)) {
@@ -1451,7 +1451,7 @@ fn corner_in(m: &Mesh, e: &Vec<Rim>, norm: &Vec<V3>, part: &Vec<V3>, h: usize, c
     }
     let (u1, u2) = (along(m, e, h).norm(), along(m, e, c).norm());
     let (s1, s2) = if flat { (n, n) } else { (n1, n2) };
-    let (a, b) = (u1.cross(s1).norm(), s2.cross(u2).norm());
+    let (a, b) = (u1.cross(s1).norm_in(), s2.cross(u2).norm_in());
     let q = a.add(b);
     let (d, l) = if flat {
         let den = 1.0 + a.dot(b);
@@ -1687,7 +1687,7 @@ fn offset_raw(m: &Mesh, t: Real, top: Real, tol: Real) -> BoxMesh {
     while i < n {
         let ns = &(*vn.at(i));
         if ns.len() == 2 {
-            let e = (*ns.at(0)).cross((*ns.at(1))).norm();
+            let e = (*ns.at(0)).cross((*ns.at(1))).norm_in();
             let p = m.verts[i];
             // The corner reached walking along d through such vertices.
             let corner = |d: V3| -> Option<usize> {
@@ -2319,7 +2319,7 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
         longest = fmax(longest, fmax(a.to(b), fmax(b.to(c), c.to(a))));
     }
     let mut n = 1;
-    while n < 16 && longest > fmax(len / st.f64(), rl(1e-4)) * rl(1.15) && ts.len().times(n).times(n).times(4) <= 40000 {
+    while n < 16 && longest > fmax(len / st.f64_in(), rl(1e-4)) * rl(1.15) && ts.len().times(n).times(n).times(4) <= 40000 {
         n = n.times(2);
         longest = longest * rl(0.5);
     }
@@ -2399,7 +2399,7 @@ pub fn deform_curve(m: &Mesh, path: &Vec<V3>, ax: usize, steps: usize) -> Result
         longest = fmax(longest, fmax(a.to(b), fmax(b.to(c), c.to(a))));
     }
     let mut n = 1;
-    while n < 16 && longest > fmax(len / st_cnt.f64(), rl(1e-4)) * rl(1.15) && ts.len().times(n).times(n).times(4) <= 40000 {
+    while n < 16 && longest > fmax(len / st_cnt.f64_in(), rl(1e-4)) * rl(1.15) && ts.len().times(n).times(n).times(4) <= 40000 {
         n = n.times(2);
         longest = longest * rl(0.5);
     }
@@ -2469,7 +2469,7 @@ pub fn deform_curve(m: &Mesh, path: &Vec<V3>, ax: usize, steps: usize) -> Result
         let pp = (*cln.at(idx)).lerp(*cln.at(idx.plus(1)), frac);
         let f0 = *frames.at(idx);
         let f1 = *frames.at(idx.plus(1));
-        let nn = f0.0.lerp(f1.0, frac).norm();
+        let nn = f0.0.lerp(f1.0, frac).norm_in();
         let nb = f0.1.lerp(f1.1, frac).norm();
         *v = pp.add(nn.mul(lx)).add(nb.mul(ly));
     }

@@ -1984,13 +1984,13 @@ impl<'a> Env<'a> {
     #[inline(never)]
     fn pix(&self, d: V3) -> (Real, Real) {
         let u = 0.5 - (d.y.atan2(d.x) - self.rot) / (2.0 * PI);
-        ((u - u.floor()) * self.w.f64_in(), clamp(d.z, rl(-1.0), rl(1.0)).acos() / PI * self.h.f64_in())
+        ((u - u.floor()) * self.w.f64(), clamp(d.z, rl(-1.0), rl(1.0)).acos() / PI * self.h.f64())
     }
 
     #[inline(never)]
     fn le(&self, (fx, fy): (Real, Real)) -> V3 {
         // Bilinear, wrapping around in x.
-        let (x0, y0) = ((fx - 0.5).floor(), clamp((fy - 0.5).floor(), rl(0.0), rl(self.h.minus(1).f64_in())));
+        let (x0, y0) = ((fx - 0.5).floor(), clamp((fy - 0.5).floor(), rl(0.0), rl(self.h.minus(1).f64())));
         let (tx, ty) = (fx - 0.5 - x0, clamp(fy - 0.5 - y0, rl(0.0), rl(1.0)));
         let w = self.w.i64();
         let at = |x: i64, y: Real| (*self.img.at(y.to_usize_in().min(self.h.minus(1)).times(self.w).plus(x.rem_euclid(w).usize())));
@@ -2001,7 +2001,7 @@ impl<'a> Env<'a> {
     /// Solid-angle density of `sample` for direction d.
     #[inline(never)]
     fn pdf(&self, d: V3, (fx, fy): (Real, Real)) -> Real {
-        let i = fy.to_usize_in().min(self.h.minus(1)).times(self.w).plus(fx.to_usize_in().min(self.w.minus(1)));
+        let i = fy.to_usize().min(self.h.minus(1)).times(self.w).plus(fx.to_usize().min(self.w.minus(1)));
         let f = (*self.cdf.at(i)) - if i > 0 { (*self.cdf.at(i - 1)) } else { rl(0.0) };
         f / (*self.cdf.at(self.cdf.len().minus(1))) * (self.cdf.len()).f64_in() / (2.0 * PI * PI * fmax((1.0 - d.z * d.z).sqrt(), rl(1e-6)))
     }
@@ -2018,7 +2018,7 @@ impl<'a> Env<'a> {
                 hi = mid;
             }
         }
-        self.dir(rng.f() + lo.modulo(self.w).f64_in(), rng.f() + lo.over(self.w).f64_in())
+        self.dir(rng.f() + lo.modulo(self.w).f64(), rng.f() + lo.over(self.w).f64())
     }
 
 }
@@ -2348,7 +2348,7 @@ fn walk(c: &Ctx, raw: &Material, alb: V3, p: V3, ng: V3, n: V3, wo: V3, ior: Rea
     let mut o = p.sub(ng.mul(1e-5 * (1.0 + p.len())));
     let mut i = 0;
     while i < 256 {
-        let k = (rng.f() * 3.0).to_usize_in().min(2);
+        let k = (rng.f() * 3.0).to_usize().min(2);
         let t = -(1.0 - rng.f()).ln() / sig_t.axis(k);
         let hit = intersect_scene(c, o, d, t, st);
         let tr = vexp(sig_t.mul(-(match &hit { Some((th, _)) => *th, None => t })));
@@ -3894,7 +3894,6 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &(dyn Fn() -> Real + Uncond
     let mut est = 0usize;
     for m in parts {
         for f in &m.faces {
-            calm();
             if f.len() >= 3 {
                 est = est.plus(f.len().minus(2));
             }
@@ -4817,15 +4816,15 @@ struct Sum {
 fn sample(c: &Ctx, cam: &Cam, p: &mut Sum, (w, h, x, y): (usize, usize, usize, usize), aspect: Real, s: usize, st: &mut Stack, far: &mut Vec<f32>) {
     let rng = &mut p.rng;
     rng.start((s & 0xffff_ffff) as u32);
-    let px = (x.f64_in() + rng.f()) / (w.f64_in()) * 2.0 - 1.0;
-    let py = 1.0 - (y.f64_in() + rng.f()) / (h.f64_in()) * 2.0;
+    let px = (x.f64() + rng.f()) / (w.f64()) * 2.0 - 1.0;
+    let py = 1.0 - (y.f64() + rng.f()) / (h.f64()) * 2.0;
     let (mut o, mut d) = cam.ray(px, py, aspect);
     if cam.aperture > rl(0.0) && !cam.ortho {
         let fp = cam.pos.add(d.mul(cam.focus / d.dot(cam.fwd)));
         let r = cam.aperture * 0.5 * rng.f().sqrt();
         let phi = 2.0 * PI * rng.f();
         o = cam.pos.add(cam.right.mul(r * phi.cos())).add(cam.up.mul(r * phi.sin()));
-        d = fp.sub(o).norm_in();
+        d = fp.sub(o).norm();
     }
     let (l, a, n, fur, z) = trace(c, o, d, rng, st);
     if !c.fall.is_empty() {

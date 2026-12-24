@@ -4,7 +4,8 @@
 //! agree. `build.py --standin` makes it, and it fits only the bob-gpu of the same sources.
 //!   BOB_GPU_LIB=target/libstandin.so target/bob-gpu render --gpu ...      (BOB_GPU_API=hip for the other half)
 //! What it pretends: BOB_STANDIN_CARDS, how many cards; BOB_STANDIN_MB, their memory; BOB_STANDIN_KIND, AMD's
-//! name for them; BOB_STANDIN_FAIL, the error that every wait gives. BOB_STANDIN_THREADS is how many it works on.
+//! name for them; BOB_STANDIN_FAIL, the error that every wait gives. BOB_STANDIN_SAVE names a folder for AMD's code
+//! as it was handed over, a file for each set of kernels. BOB_STANDIN_THREADS is how many it works on.
 #![allow(non_snake_case, clippy::missing_safety_doc, clippy::too_many_arguments)]
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::BTreeMap;
@@ -156,7 +157,14 @@ pub unsafe extern "C" fn hipModuleLoadData(module: *mut u64, code: *const u8) ->
         return 200;
     }
     let number = |at: usize, n: usize| (0..n).fold(0, |sum, i| sum | (head[at + i] as usize) << (8 * i));
-    keep(module, std::slice::from_raw_parts(code, number(40, 8) + number(58, 2) * number(60, 2)).to_vec())
+    let code = std::slice::from_raw_parts(code, number(40, 8) + number(58, 2) * number(60, 2)).to_vec();
+    if let Some(folder) = std::env::var_os("BOB_STANDIN_SAVE") {
+        let set = [&b"bob_trace_air"[..], b"bob_trace_fur"].iter().position(|name| code.windows(name.len()).any(|w| w == *name));
+        if std::fs::write(std::path::Path::new(&folder).join(["air", "fur", "kernels"][set.unwrap_or(2)]), &code).is_err() {
+            return 999;
+        }
+    }
+    keep(module, code)
 }
 #[no_mangle]
 pub unsafe extern "C" fn hipGetDevicePropertiesR0600(to: *mut u8, _card: i32) -> i32 {

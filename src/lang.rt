@@ -97,10 +97,12 @@ impl<'a> crate::text::Piece for TokText<'a> {
 fn is_id_start(c: u8) -> bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
 }
+#[inline(never)]
 fn is_digit(c: u8) -> bool {
     c >= b'0' && c <= b'9'
 }
 
+#[inline(never)]
 pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     let b = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
@@ -116,7 +118,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     let mut open = (0u8, Pos(1, 1));
     loop {
         calm();
-        let col = i.minus(ls).plus(1);
+        let col = i.minus(ls).up();
         if i > 0 && i <= b.len() && b[i - 1] > b' ' {
             end = pos(line, col);
         }
@@ -126,7 +128,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         let c = b[i];
         if c == b'#' {
             while i < b.len() && b[i] != b'\n' {
-                i += 1;
+                i = i.up();
             }
             continue;
         }
@@ -134,8 +136,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             if depth <= 0 {
                 out.put(Token { t: Tok::Nl, line, col });
             }
-            line = line.plus(1);
-            i += 1;
+            line = line.up();
+            i = i.up();
             ls = i;
             continue;
         }
@@ -143,23 +145,23 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             if c == b';' && depth <= 0 {
                 out.put(Token { t: Tok::Nl, line, col });
             }
-            i += 1;
+            i = i.up();
             continue;
         }
         if is_digit(c) || (c == b'.' && i + 1 < b.len() && is_digit(b[i + 1])) {
             let s = i;
             while i < b.len() && (is_digit(b[i]) || b[i] == b'.') {
-                i += 1;
+                i = i.up();
             }
             if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
                 let save = i;
-                i += 1;
+                i = i.up();
                 if i < b.len() && (b[i] == b'-' || b[i] == b'+') {
-                    i += 1;
+                    i = i.up();
                 }
                 if i < b.len() && is_digit(b[i]) {
                     while i < b.len() && is_digit(b[i]) {
-                        i += 1;
+                        i = i.up();
                     }
                 } else {
                     i = save;
@@ -173,27 +175,27 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         if is_id_start(c) {
             let s = i;
             while i < b.len() && (is_id_start(b[i]) || is_digit(b[i])) {
-                i += 1;
+                i = i.up();
             }
             out.put(Token { t: Tok::Id(st(src.span(s, i))), line, col });
             continue;
         }
         if c == b'"' || c == b'\'' {
             let (q, sl) = (c, line);
-            i += 1;
+            i = i.up();
             let s = i;
             while i < b.len() && b[i] != q {
                 if b[i] == b'\n' {
-                    line = line.plus(1);
-                    ls = i.plus(1);
+                    line = line.up();
+                    ls = i.up();
                 }
-                i += 1;
+                i = i.up();
             }
             if i >= b.len() {
                 return Err(cat!(pos(sl, col), t!(": unterminated string")));
             }
             out.put(Token { t: Tok::Str(st(src.span(s, i))), line, col });
-            i += 1;
+            i = i.up();
             continue;
         }
         let two = src.get(i..i.plus(2)).unwrap_or("");
@@ -206,20 +208,20 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             if depth == 0 {
                 open = (c, pos(line, col));
             }
-            depth = depth.plus(1);
+            depth = depth.up();
         }
         if c == b')' || c == b']' || c == b'}' {
             depth = depth.minus(1);
         }
         // A character outside ASCII is several bytes.
-        let mut e = i.plus(1);
+        let mut e = i.up();
         while e < b.len() && b[e] & 0xc0 == 0x80 {
-            e = e.plus(1);
+            e = e.up();
         }
         let one = src.span(i, e);
         if has("+-*/%()[]{},=|:<>.", one) {
             out.put(Token { t: Tok::Sym(st(one)), line, col });
-            i += 1;
+            i = i.up();
             continue;
         }
         return Err(cat!(pos(line, col), t!(": unexpected character '"), one, '\''));
@@ -241,7 +243,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         if t.t == Tok::Nl {
             let mut j = k;
             while j < out.len() && out[j].t == Tok::Nl {
-                j += 1;
+                j = j.up();
             }
             let next_pipe = j < out.len() && sym_is(&out[j].t, b'|');
             let prev_cont = match joined.last() {
@@ -260,7 +262,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         joined.put(t);
-        k += 1;
+        k = k.up();
     }
     Ok(joined)
 }
@@ -372,6 +374,7 @@ impl Parser {
             _ => None,
         }
     }
+    #[inline(never)]
     fn is_sym(&self, c: u8) -> bool {
         sym_is(self.peek(), c)
     }
@@ -415,7 +418,6 @@ impl Parser {
         }
     }
 
-    #[inline(never)]
     fn program(&mut self) -> Vec<Stmt> {
         let mut out = Vec::new();
         loop {
@@ -1020,7 +1022,7 @@ impl Scene {
                 bottom: vf(0.25, 0.23, 0.22),
                 strength: rl(1.0),
                 sky: true,
-                sun_dir: vf(0.4, -0.5, 0.75).norm(),
+                sun_dir: vf(0.4, -0.5, 0.75).norm_in(),
                 sun_color: vf(1.0, 0.95, 0.88),
                 sun_strength: rl(0.0),
                 sun_size: rl(2.0),
@@ -1125,7 +1127,6 @@ impl Scene {
         self.last = st(name);
     }
 
-    #[inline(never)]
     pub fn del_part(&mut self, name: &str) {
         let mut i = 0;
         while i < self.parts.len() {
@@ -1695,6 +1696,7 @@ fn to_pts2(v: &Value) -> Option<Vec<(Real, Real)>> {
     }
 }
 
+#[inline(never)]
 fn to_pts3(v: &Value) -> Option<Vec<V3>> {
     match v {
         Value::List(xs) => {
@@ -3007,6 +3009,7 @@ impl Interp {
         (key, if i < self.binds.len() { i } else { usize::MAX })
     }
 
+    #[inline(never)]
     fn bend(&mut self, m: &mut Mesh, v: Value, a: &Args) -> Result<(), String> {
         let mut v = v;
         let r = match &mut v {
@@ -3874,6 +3877,7 @@ fn set_bone(r: &mut Rig, fname: &str, w: &str, v: &Value) -> Result<(), String> 
     Ok(())
 }
 
+#[inline(never)]
 fn v3val(p: V3) -> Value {
     Value::List(vec![Value::Num(p.x), Value::Num(p.y), Value::Num(p.z)])
 }

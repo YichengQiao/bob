@@ -547,7 +547,6 @@ mod heat {
     /// steady state of heat that each vertex's bone feeds in, the more the nearer it is, and that
     /// spreads along the surface (Baran and Popovic 2007). So blends are about as wide as the limb is
     /// thick, however fine the mesh, and never cross the air between two limbs.
-    #[inline(never)]
     pub fn weights(m: &Mesh, rig: &Rig) -> Vec<Rest> {
         let mut v = filled(m.verts.len(), Rest { p: V3::zero(), n: V3::zero(), own: (0, rl(0.0)), hot: false, s: NONE });
         // Normals, the enclosed volume (to tell inside out meshes) and, for each corner of a face,
@@ -628,7 +627,6 @@ mod heat {
         }
 
         /// Gives the vertex to the bone it is nearest to; `face` is the head.
-        #[inline(never)]
         fn owned(&mut self, rig: &Rig, face: usize) {
             let mut best = (0, rl(1e300), rl(1.0));
             let mut i = 0;
@@ -669,6 +667,7 @@ mod heat {
     /// Turns the squared distance of each vertex to its bone into the heat that it gets from it. In a
     /// fold (a mouth, between toes) every bone near is in front of the surface, so one far off has it,
     /// as a patch cut off from the rest that this bone has: there the skin around it counts instead.
+    #[inline(never)]
     fn islands(v: &mut Vec<Rest>, near: &Vec<Vec<u32>>, bones: usize) {
         let mut best = filled(bones, rl(1e300));
         for r in v.iter() {
@@ -711,6 +710,7 @@ mod heat {
 
     /// One step of the heat at vertex `i` with its neighbours `near`, which look again if it changed.
     /// `heat` has a zero for each bone, before and after.
+    #[inline(never)]
     fn spread(v: &mut Vec<Rest>, i: usize, near: &Vec<u32>, heat: &mut Vec<Real>) {
         let r = *v.at(i);
         // The heat of each bone that the vertex and its neighbours have.

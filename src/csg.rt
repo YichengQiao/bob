@@ -172,6 +172,7 @@ impl Bsp {
         b
     }
 
+    #[inline(never)]
     fn compute_boxes(&mut self) {
         let n = self.nodes.len();
         self.boxes = filled(n, (V3::splat(rl(1e300)), V3::splat(rl(-1e300))));
@@ -634,7 +635,6 @@ pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
 }
 
 /// The triangles that pass through one another.
-#[inline(never)]
 pub fn crossings(ts: &Vec<(V3, V3, V3)>, eps: Real) -> Vec<usize> {
     let mut keys: Vec<u64> = room(ts.len());
     let mut boxes: Vec<(V3, V3)> = room(ts.len());
@@ -1087,7 +1087,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
     let mut grown: Vec<(V3, V3)> = Vec::new();
     for t in tools {
         let (l, h) = t.bbox();
-        grown.push((l.sub(V3::splat(pad)), h.add(V3::splat(pad))));
+        grown.put((l.sub(V3::splat(pad)), h.add(V3::splat(pad))));
     }
     let mut code: Vec<u64> = room(a.verts.len());
     for p in &a.verts {
@@ -1095,7 +1095,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
         for (l, h) in &grown {
             c = c << 8 | (p.x < l.x) as u64 | ((p.y < l.y) as u64) << 1 | ((p.y > h.y) as u64) << 2 | ((p.z < l.z) as u64) << 3 | ((p.z > h.z) as u64) << 4 | ((p.x > h.x) as u64) << 5;
         }
-        code.push(c);
+        code.put(c);
     }
     // Each face as a fan: a ray meets the fan an odd number of times just where it meets the
     // face, even if the face is not convex.
@@ -1114,7 +1114,7 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
             let mut i = 2;
             while i < f.len() {
                 t.put(((*a.verts.at((*f.at(0)) as usize)), (*a.verts.at((*f.at(i.minus(1))) as usize)), (*a.verts.at((*f.at(i)) as usize))));
-                i += 1;
+                i = i.up();
             }
             let mut near = false;
             for t in tools.iter().rev() {
@@ -1123,13 +1123,13 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
             }
             if near {
                 (*close.at_mut(fi)) = true;
-                cnt = cnt.plus(1);
+                cnt = cnt.up();
                 for v in f {
                     (*seen.at_mut(*v as usize)) = true;
                 }
             }
         }
-        fi += 1;
+        fi = fi.up();
     }
     if !same && cnt.times(2) > nf {
         return None;
@@ -1148,9 +1148,9 @@ fn near_split(a: &mut Mesh, tools: &[&Mesh], (lo, hi): (V3, V3), pad: Real, s: R
                 (*outer.at_mut(*v as usize)) = true;
             }
             a.faces.swap(fi, w);
-            w = w.plus(1);
+            w = w.up();
         }
-        fi += 1;
+        fi = fi.up();
     }
     while a.faces.len() > w {
         p.faces.put(a.faces.pop().unwrap());
@@ -1845,7 +1845,7 @@ pub fn area2(l: &Vec<(Real, Real)>) -> Real {
         let a = l[i];
         let b = l[(i + 1) % k];
         s += a.0 * b.1 - b.0 * a.1;
-        i += 1;
+        i = i.up();
     }
     s * 0.5
 }
@@ -2962,7 +2962,7 @@ pub struct RayGrid {
 fn few(n: usize, r: Real, count: usize) -> usize {
     let most = 8.0 * r * count.f64_in();
     // Without triangles that is not a number.
-    if most < rl(n.f64_in()) { most.to_usize_in().max(1) } else { n }
+    if most < rl(n.f64()) { most.to_usize().max(1) } else { n }
 }
 
 impl RayGrid {
@@ -3484,7 +3484,7 @@ fn pt_in_convex(c: V3, v: &Vec<V3>, n: V3, tol: Real) -> bool {
         if l > rl(0.0) && en.dot(c.sub(a)) / l > tol {
             return false;
         }
-        i += 1;
+        i = i.up();
     }
     true
 }

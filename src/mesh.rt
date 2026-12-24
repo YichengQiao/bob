@@ -1663,14 +1663,14 @@ pub fn skin(rings: &Vec<Vec<V3>>, closed: bool) -> BoxMesh {
     let mut i = 0;
     while i < spans {
         let a = i.times(k);
-        let b = (i.plus(1) % n).times(k);
+        let b = (i.up() % n).times(k);
         let mut j = 0;
         while j < k {
-            let jn = j.plus(1) % k;
+            let jn = j.up() % k;
             m.quad(a.plus(j).u32(), a.plus(jn).u32(), b.plus(jn).u32(), b.plus(j).u32());
-            j += 1;
+            j = j.up();
         }
-        i += 1;
+        i = i.up();
     }
     if !closed {
         let mut f0 = Vec::new();
@@ -1679,7 +1679,7 @@ pub fn skin(rings: &Vec<Vec<V3>>, closed: bool) -> BoxMesh {
         while j < k {
             f0.put((k - 1 - j).u32());
             f1.put((n - 1).times(k).plus(j).u32());
-            j += 1;
+            j = j.up();
         }
         m.faces.put(f0);
         m.faces.put(f1);
@@ -1825,7 +1825,6 @@ fn loft_ring(p: &Vec<(Real, Real)>, n: usize) -> Vec<V3> {
 }
 
 /// `cur` turned round (its start moved) to lie closest to `prev`, both about their centres.
-#[inline(never)]
 fn align_ring(prev: &Vec<V3>, cur: &Vec<V3>) -> Vec<V3> {
     let n = prev.len();
     let (mut pc, mut cc) = (V3::zero(), V3::zero());

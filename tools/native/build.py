@@ -7,8 +7,9 @@
     python3 tools/native/build.py macos-intel  target/bob-macos-x86_64, on the processor alone; only on a Mac
     python3 tools/native/build.py linux        target/bob-linux-rust: the same code on Linux, for tests
 
-Needs rustc 1.97; for another system than this one also `rustup target add` of its target. Set RUSTC to name
-another rustc, BOB_SYSROOT for a folder with other targets.
+Needs rustc and cargo 1.97 with `rustup component add rust-src`; for another system than this one also `rustup target
+add` of its target, and for Windows llvm-dlltool. Set RUSTC, CARGO or DLLTOOL to name another one, BOB_SYSROOT for a
+folder with other targets and rust-src.
 """
 import hashlib
 import importlib.util
@@ -37,6 +38,21 @@ TARGETS = {
 # Windows' own libraries as rustc's makers pack them for its GNU target: only names to link against.
 MINGW = ("https://static.rust-lang.org/dist/2026-07-09/rust-mingw-1.97.0-x86_64-pc-windows-gnu.tar.xz",
          "5d0bb89c6652df6dd759247c3c5c92d8d681f0fe1d7650bc5db9f31f179844ee")
+
+CARGO = """[package]
+name = "bob"
+edition = "2021"
+[[bin]]
+name = "bob"
+path = "main.rs"
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = "symbols"
+[workspace]
+"""
 
 
 def edit(path, *changes):
@@ -100,27 +116,62 @@ def mingw(sysroot, target):
     return libs
 
 
-def compile(work, target, out, *more):
-    """rustc over main.rs in `work`: one program that needs no file beside it."""
+def library(sysroot):
+    """Stops unless Rust's standard library is there as source, which rustup has by the version of its rustc."""
+    if not (Path(sysroot) / "lib/rustlib/src/rust/library/std/Cargo.toml").exists():
+        raise ValueError("Rust's standard library is missing as source. Get it with `rustup component add rust-src`, "
+                         "for the toolchain that this build uses.")
+
+
+def dlltool():
+    """The program that makes import libraries, which the standard library for Windows needs when it is compiled."""
+    for name in (os.environ.get("DLLTOOL"), "llvm-dlltool", "llvm-dlltool-18", "x86_64-w64-mingw32-dlltool"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    raise ValueError("Missing llvm-dlltool, which is in LLVM's package (Debian and Ubuntu: llvm). DLLTOOL names another one.")
+
+
+def compile(work, target, out, *more, std=True):
+    """rustc over main.rs in `work`: one program that needs no file beside it.
+
+    With `std`, cargo compiles the standard library along, without the parts that print a backtrace. No panic of
+    Bob's shows one (host.rs), and as rustc's makers pack the library, they are in every program: about 150 KB."""
     rustc = os.environ.get("RUSTC", "rustc")
     sysroot = os.environ.get("BOB_SYSROOT") or subprocess.check_output([rustc, "--print", "sysroot"], text=True).strip()
-    cmd = [rustc, "--edition=2021", f"--target={target}", f"--sysroot={sysroot}", "-A", "warnings", "-C", "opt-level=3",
-           "-C", "codegen-units=1", "-C", "lto=fat", "-C", "panic=abort", "-C", "strip=symbols"]
+    flags = [f"--sysroot={sysroot}", "-Awarnings"]
     if target.startswith("x86_64"):
         # As the Linux file: AVX2 and fused multiply-add. host.rs looks for them first.
-        cmd += ["-C", "target-cpu=x86-64-v3"]
+        flags += ["-Ctarget-cpu=x86-64-v3"]
     if "windows" in target:
         # The stack of the first thread, 1 MB otherwise: a script may call itself, as on Linux.
-        cmd += ["-C", "linker=rust-lld", "-C", "link-self-contained=yes", "-L", mingw(sysroot, target),
-                "-C", "link-arg=--stack=16777216", "-C", "link-arg=--gc-sections"]
-    # The oldest macOS that has all of Metal's ray tracing.
-    env = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": "13.0"} if "apple" in target else None
-    subprocess.run([*cmd, *more, "main.rs", "-o", "bob.out"], cwd=work, check=True, env=env)
+        flags += ["-Clinker=rust-lld", "-Clink-self-contained=yes", f"-L{mingw(sysroot, target)}",
+                  "-Clink-arg=--stack=16777216", "-Clink-arg=--gc-sections"]
+    env = dict(os.environ)
+    if "apple" in target:
+        # The oldest macOS that has all of Metal's ray tracing.
+        env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
+    made = work / "bob.out"
+    if std:
+        library(sysroot)
+        if "windows" in target:
+            flags += [f"-Cdlltool={dlltool()}"]
+        (work / "Cargo.toml").write_text(CARGO, encoding="utf-8")
+        if os.environ.get("BOB_SYSROOT"):
+            # cargo looks for the source beside rustc; this name is its own, for its tests.
+            env["__CARGO_TESTS_ONLY_SRC_ROOT"] = str(Path(sysroot) / "lib/rustlib/src/rust/library")
+        # A stable cargo builds the library only when told that this is meant.
+        env.update(RUSTC=rustc, RUSTC_BOOTSTRAP="1", CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags), CARGO_TARGET_DIR=str(work / "made"))
+        subprocess.run([os.environ.get("CARGO", "cargo"), "rustc", "--quiet", "--release", f"--target={target}", "-Zbuild-std=std,panic_abort",
+                        "-Zbuild-std-features=", "--", *more], cwd=work, check=True, env=env)
+        made = work / "made" / target / "release" / ("bob.exe" if "windows" in target else "bob")
+    else:
+        subprocess.run([rustc, "--edition=2021", f"--target={target}", *flags, "-Copt-level=3", "-Ccodegen-units=1", "-Clto=fat",
+                        "-Cpanic=abort", "-Cstrip=symbols", *more, "main.rs", "-o", made], cwd=work, check=True, env=env)
     if "apple" in target and platform.system() == "Darwin":
         # A signature without a name. Apple Silicon starts nothing without one, and the linker leaves it out for Intel.
-        subprocess.run(["codesign", "--force", "--sign", "-", "bob.out"], cwd=work, check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", made], cwd=work, check=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(work / "bob.out", out)
+    shutil.move(made, out)
     out.chmod(0o755)
 
 
@@ -148,9 +199,13 @@ def build(name, out=None):
     print(f"Built {out}, {out.stat().st_size} bytes")
 
 
+def here():
+    """The name of this system among TARGETS."""
+    return {"Windows": "windows", "Linux": "linux"}.get(platform.system(), "macos" if platform.machine() == "arm64" else "macos-intel")
+
+
 def main():
-    here = {"Windows": "windows", "Linux": "linux"}.get(platform.system(), "macos" if platform.machine() == "arm64" else "macos-intel")
-    name = sys.argv[1] if len(sys.argv) > 1 else here
+    name = sys.argv[1] if len(sys.argv) > 1 else here()
     if name not in TARGETS:
         sys.exit(__doc__)
     if name.startswith("macos") and platform.system() != "Darwin":

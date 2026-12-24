@@ -399,7 +399,6 @@ impl Work {
             discard(order);
             self.index();
         }
-        discard(s);
         left > goal
     }
 }
