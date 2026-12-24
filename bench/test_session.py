@@ -104,6 +104,23 @@ class SessionTest(unittest.TestCase):
                                  input=b"", capture_output=True, timeout=10)
             self.assertNotEqual(bad.returncode, 0)
 
+    def test_part_export_with_literal_instance_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "plate.obj")
+            for name in ['"螺母"', r'"kit\nut"', """'a"b' + "c'd" + 'e'"""]:
+                with self.subTest(name=name):
+                    script = f"plate = box(2)\n_b = box(1)\ninst(_b, at=[(5,0,0), (8,0,0)], name={name})"
+                    r = session([
+                        {"op": "eval", "script": script},
+                        {"op": "export", "part": "plate", "out": str(out)},
+                        {"op": "inspect"},
+                    ], "--out", out)
+                    self.assertTrue(all(row["ok"] for row in r), r)
+                    self.assertEqual(len(r[0]["parts"]), 3)
+                    self.assertEqual(r[2]["parts"], r[0]["parts"])
+                    objects = [s for s in out.read_text(encoding="utf-8").splitlines() if s.startswith("o ")]
+                    self.assertEqual(objects, ["o plate"])
+
     def test_session_does_not_load_mesh_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             asset = Path(tmp, "mesh.stl")

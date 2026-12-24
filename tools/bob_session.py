@@ -18,6 +18,11 @@ LOADS = re.compile(r"\b(load|import)\s*\(")
 SET_UNIT = re.compile(r"\bunits\(\s*\"(\w+)\"")
 
 
+def bob_string(value):
+    # Bob reads strings literally. A double quote needs a single-quoted fragment.
+    return ''' + '"' + '''.join(f'"{piece}"' for piece in value.split('"'))
+
+
 class Session:
     def __init__(self, bob, unit, outputs):
         self.bob, self.unit, self.outputs = bob, unit, outputs
@@ -37,7 +42,7 @@ class Session:
             if out:
                 if part:
                     others = [name for name in self.state[1] if name != part]
-                    source += [f"del({json.dumps(name)})" for name in others]
+                    source += [f"del({bob_string(name)})" for name in others]
                 staged = Path(tmp, "out" + out.suffix)
                 args += ["--scene", "--out", str(staged)]
             # shortcut: every request re-runs the history; cache in Bob if models get slow.
@@ -50,6 +55,8 @@ class Session:
             if not report.get("ok"):
                 raise ValueError(report.get("error", "bob failed"))
             if staged:
+                if part and set(report["parts"]) != {part}:
+                    raise ValueError("export did not isolate the requested part")
                 os.replace(staged, out)
         return report
 
