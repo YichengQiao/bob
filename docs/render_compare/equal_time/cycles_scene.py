@@ -84,7 +84,16 @@ sc.world = w
 
 sc.render.engine = 'CYCLES'
 cy = sc.cycles
-cy.device = 'CPU'
+device = os.environ.get('CYCLES_DEVICE', 'CPU')  # or CUDA, OPTIX, HIP: every such card of the machine
+cy.device = 'CPU' if device == 'CPU' else 'GPU'
+if device != 'CPU':
+    prefs = bpy.context.preferences.addons['cycles'].preferences
+    prefs.compute_device_type = device
+    prefs.refresh_devices()
+    for d in prefs.devices:
+        d.use = d.type == device
+    if not any(d.use for d in prefs.devices):
+        sys.exit('Cycles finds no card for ' + device)
 cy.max_bounces = cfg['bounces']
 cy.diffuse_bounces = cy.glossy_bounces = cy.transmission_bounces = cy.volume_bounces = cfg['bounces']
 cy.transparent_max_bounces = cfg['bounces']

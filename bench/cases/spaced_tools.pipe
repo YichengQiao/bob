@@ -1,0 +1,5 @@
+# handmade case: spaced_tools; Rows are separate even when the bounding boxes of alternating groups overlap.
+# check: all *
+_x = [0.28*(i-9.5) for i in range(20)]
+_y = [1.32*(i-15.5) for i in range(32)]
+p = box(6.5,43,0.12) | cut(box(0.12,1.08,0.4), at=[(x,y,0) for y in _y for x in _x])

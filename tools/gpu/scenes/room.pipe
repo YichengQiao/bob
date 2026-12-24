@@ -1,0 +1,12 @@
+# A closed room lit through a window and by a lamp: every path stays inside for all its bounces.
+floor1 = box(4,5,0.1,at=(0,0,-0.05)) | mat("wood", plank=0.18)
+walls = box(4.2,5.2,2.7,at=(0,0,1.3)) | cut(box(4,5,2.5,at=(0,0,1.25))) | cut(box(0.4,1.6,1.2,at=(-2.05,0.4,1.4))) | mat(color=(0.8,0.78,0.72), roughness=0.9)
+table = box(1.2,0.8,0.06,at=(0.3,0.8,0.7)) | add(box(0.1,0.1,0.7), at=[(-0.2,0.5,0.35),(0.8,0.5,0.35),(-0.2,1.1,0.35),(0.8,1.1,0.35)]) | mat("walnut")
+vase = cone(0.12,0.2,0.4,at=(0.2,0.8,0.93),segs=12) | mat("ceramic", color=(0.2,0.4,0.5))
+cup = cyl(0.07,0.16,at=(0.65,0.7,0.81),segs=12) | mat("glass")
+sofa = box(0.8,1.8,0.45,at=(-1.3,0.6,0.225)) | mat("fabric", color=(0.25,0.32,0.5))
+lamp = sphere(0.14,at=(1.3,1.6,1.5),segs=10,rings=6) | mat(emissive=(1,0.75,0.45), emission=14)
+light("area", at=(-2.1,0.4,1.4), look=(0,0.4,1.0), size=(1.6,1.2), power=300, color=(0.85,0.92,1))
+world(color=(0.4,0.5,0.7))
+camera((1.2,-2.3,1.5), (-0.2,0.8,0.8), fov=62)
+render(size=(640,360), spp=64, bounces=8)

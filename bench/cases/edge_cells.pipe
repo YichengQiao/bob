@@ -1,0 +1,5 @@
+# handmade case: edge_cells; The small hole cuts both horizontal faces of a dense curved wall.
+# check: all *
+def r(a) = 1 + 0.135*cos(5*a)
+def outline(n, s) = [(s*r(2*pi*i/n)*cos(2*pi*i/n), s*r(2*pi*i/n)*sin(2*pi*i/n)) for i in range(n)]
+p = extrude2d(outline(2048, 1), 0, 1) | cut(cyl(0.19, 2, at=(0.35,0,0.5), segs=48))

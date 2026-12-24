@@ -1,0 +1,10 @@
+# Rain at night: streaks, and a street with puddles that mirrors two lamps.
+street = box(14,14,0.1,at=(0,4,-0.05)) | mat("concrete", color=(0.2,0.2,0.21))
+crate = box(0.6,0.6,0.6,at=(-0.5,0.3,0.3)) | rot(0,0,20) | mat("oak")
+ball = sphere(0.3,at=(0.5,0.2,0.3),segs=24,rings=12) | mat("red_plastic")
+light("point", at=(1.2,1.4,1.8), power=90, color=(1,0.75,0.45), size=0.1)
+light("point", at=(-1.6,2.2,2), power=60, color=(0.5,0.7,1), size=0.1)
+world(color=(0.03,0.035,0.05))
+rain(1.5, wind=(2,0,0))
+camera((0,-3.2,1), (0,0.3,0.5), fov=40)
+render(size=(640,360), spp=64, fps=24)

@@ -290,6 +290,14 @@ def test_batch(c, d):
     r = c.call("eval", {"scripts": {"cup": JOINED}, "out_dir": "dots", "ext": [".stl"], "cwd": d})
     check(os.path.join(d, "dots", "<name>.stl") in body(r) and "..stl" not in body(r),
           "batch: the files hint has no doubled dot")
+    r = c.call("eval", {"script": sized, "sets": [{"w": 1}], "out": ["a.glb"], "cwd": d})
+    check(r["result"]["isError"] and "out_dir" in body(r) and not os.path.exists(os.path.join(d, "a.glb")),
+          "batch: out is refused, not ignored")
+    r = c.call("eval", {"scripts": {"cup": JOINED}, "out": ["cup.glb"], "cwd": d})
+    check(r["result"]["isError"] and "out_dir" in body(r), "batch: out is refused with scripts too")
+    r = c.call("eval", {"script": sized, "ext": ["stl"], "cwd": d})
+    check(not r["result"]["isError"] and os.path.isfile(os.path.join(d, "model.stl")),
+          "batch: ext alone writes model.<ext>, as in the CLI")
 
 
 def process_alive(pid):
@@ -530,6 +538,15 @@ def test_windows_paths(d):
             cmd, mode = m.find_bob()
             check(mode == "wsl" and cmd == ["wsl.exe", "-e", "sh", "-c", 'exec ~/.local/bin/bob "$@"', "bob"],
                   "win: %s is run as wsl.exe directly" % label)
+        m_exe = re.search(r"'(@\"%~dp0bob\.exe\"[^'\r\n]*)'", ps1)
+        check(m_exe is not None, "win: install.ps1 defines a bob.cmd for bob.exe")
+        exe = os.path.join(d, "bob.exe")
+        with open(shim, "w", encoding="ascii") as f:
+            f.write(m_exe.group(1) + "\r\n" if m_exe else "")
+        open(exe, "w").close()
+        cmd, mode = m.find_bob()
+        os.remove(exe)
+        check(mode == "native" and cmd == [exe], "win: that bob.cmd is passed over for bob.exe")
     finally:
         if old is None:
             os.environ.pop("BOB", None)

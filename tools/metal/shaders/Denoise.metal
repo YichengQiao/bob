@@ -7,7 +7,10 @@ inline float3 pixel_variances(const device Output &p) {
     float inv = p.albedo.w;
     if (p.normal.w <= 1.0f) return 0.0f;
     float3 c = p.color.xyz * inv, a = p.albedo.xyz * inv, n = p.normal.xyz * inv;
-    return max(p.squares.xyz * inv - float3(dot(c,c), dot(a,a), dot(n,n)), 0.0f) * inv;
+    float3 v = max(p.squares.xyz * inv - float3(dot(c,c), dot(a,a), dot(n,n)), 0.0f) * inv;
+    // Most of what differs from sample to sample in fur is the hairs, not noise.
+    v.x *= 1.0f - 0.7f * p.color.w * inv;
+    return v;
 }
 
 kernel void denoise_prepare(constant Config &cfg [[buffer(0)]],

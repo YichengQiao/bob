@@ -1,7 +1,7 @@
 // Bob-Pipe: a Sculta-Pipe compatible declarative language, plus scene
 // commands for lights, cameras, world shading and rendering.
 
-use crate::conv::{Strict, ToF64, ToI64, ToU32, ToUsize};
+use crate::conv::{Shift, Strict, ToF64, ToI64, ToU32, ToUsize};
 use core::cell::Cell;
 use crate::at::{Span, SpanMut, StrSpan, At, AtMut};
 use crate::csg::*;
@@ -13,7 +13,7 @@ use crate::rig::{self, Rig};
 use std::sync::Arc;
 use crate::num::parse_f64;
 use crate::packed;
-use crate::text::{among, bool_word, find, has, is, lower, st, Fixed, which, Word};
+use crate::text::{among, bool_word, find, has, is, same, lower, pack, st, Fixed, which, Word};
 
 // ------------------------------------------------------------------ lexer
 
@@ -63,13 +63,18 @@ impl crate::text::Piece for Line {
 
 /// `line N col C`, where a script error is.
 #[derive(Clone, Copy, Debug)]
-pub struct Pos(usize, usize);
+pub struct Pos(u32, u32);
 
 impl crate::text::Piece for Pos {
     #[inline(never)]
     fn put_to(self, out: &mut String) {
-        put!(*out, Line(self.0), w!(" col "), self.1);
+        put!(*out, Line(self.0 as usize), w!(" col "), self.1 as usize);
     }
+}
+
+#[inline(never)]
+fn pos(line: usize, col: usize) -> Pos {
+    Pos(line.u32_in(), col.u32_in())
 }
 
 /// A token as an error message shows it.
@@ -92,6 +97,7 @@ impl<'a> crate::text::Piece for TokText<'a> {
 fn is_id_start(c: u8) -> bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
 }
+#[inline(never)]
 fn is_digit(c: u8) -> bool {
     c >= b'0' && c <= b'9'
 }
@@ -100,19 +106,21 @@ fn is_digit(c: u8) -> bool {
 pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     let b = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
-    let mut i = 0;
+    // Some editors on Windows put a byte order mark first.
+    let mut i = if src.starts_with('\u{feff}') { 3 } else { 0 };
     let mut line = 1;
     // Where the line starts, for columns.
-    let mut ls = 0;
+    let mut ls = i;
     let mut depth: i64 = 0;
     // Just past the last character that is not a space, where the script ends, and the
     // outermost bracket still open.
     let mut end = Pos(1, 1);
     let mut open = (0u8, Pos(1, 1));
     loop {
-        let col = i.minus(ls).plus(1);
+        calm();
+        let col = i.minus(ls).up();
         if i > 0 && i <= b.len() && b[i - 1] > b' ' {
-            end = Pos(line, col);
+            end = pos(line, col);
         }
         if i >= b.len() {
             break;
@@ -120,7 +128,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         let c = b[i];
         if c == b'#' {
             while i < b.len() && b[i] != b'\n' {
-                i += 1;
+                i = i.up();
             }
             continue;
         }
@@ -128,8 +136,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             if depth <= 0 {
                 out.put(Token { t: Tok::Nl, line, col });
             }
-            line = line.plus(1);
-            i += 1;
+            line = line.up();
+            i = i.up();
             ls = i;
             continue;
         }
@@ -137,60 +145,60 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             if c == b';' && depth <= 0 {
                 out.put(Token { t: Tok::Nl, line, col });
             }
-            i += 1;
+            i = i.up();
             continue;
         }
         if is_digit(c) || (c == b'.' && i + 1 < b.len() && is_digit(b[i + 1])) {
             let s = i;
             while i < b.len() && (is_digit(b[i]) || b[i] == b'.') {
-                i += 1;
+                i = i.up();
             }
             if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
                 let save = i;
-                i += 1;
+                i = i.up();
                 if i < b.len() && (b[i] == b'-' || b[i] == b'+') {
-                    i += 1;
+                    i = i.up();
                 }
                 if i < b.len() && is_digit(b[i]) {
                     while i < b.len() && is_digit(b[i]) {
-                        i += 1;
+                        i = i.up();
                     }
                 } else {
                     i = save;
                 }
             }
             let text = src.span(s, i);
-            let v = match parse_num(text) { Some(x) => x, None => return Err(cat!(Pos(line, col), ": bad number '", text, '\'')) };
+            let v = match parse_num(text) { Some(x) => x, None => return Err(cat!(pos(line, col), ": bad number '", text, '\'')) };
             out.put(Token { t: Tok::Num(v), line, col });
             continue;
         }
         if is_id_start(c) {
             let s = i;
             while i < b.len() && (is_id_start(b[i]) || is_digit(b[i])) {
-                i += 1;
+                i = i.up();
             }
             out.put(Token { t: Tok::Id(st(src.span(s, i))), line, col });
             continue;
         }
         if c == b'"' || c == b'\'' {
             let (q, sl) = (c, line);
-            i += 1;
+            i = i.up();
             let s = i;
             while i < b.len() && b[i] != q {
                 if b[i] == b'\n' {
-                    line = line.plus(1);
-                    ls = i.plus(1);
+                    line = line.up();
+                    ls = i.up();
                 }
-                i += 1;
+                i = i.up();
             }
             if i >= b.len() {
-                return Err(cat!(Pos(sl, col), ": unterminated string"));
+                return Err(cat!(pos(sl, col), t!(": unterminated string")));
             }
             out.put(Token { t: Tok::Str(st(src.span(s, i))), line, col });
-            i += 1;
+            i = i.up();
             continue;
         }
-        let two = if i + 1 < b.len() { src.span(i, i + 2) } else { "" };
+        let two = src.get(i..i.plus(2)).unwrap_or("");
         if two.len() == 2 && sym_op(two, OP_FLOOR_DIV, OP_GE).is_some() {
             out.put(Token { t: Tok::Sym(st(two)), line, col });
             i += 2;
@@ -198,27 +206,32 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         }
         if c == b'(' || c == b'[' || c == b'{' {
             if depth == 0 {
-                open = (c, Pos(line, col));
+                open = (c, pos(line, col));
             }
-            depth = depth.plus(1);
+            depth = depth.up();
         }
         if c == b')' || c == b']' || c == b'}' {
             depth = depth.minus(1);
         }
-        let one = src.span(i, i + 1);
+        // A character outside ASCII is several bytes.
+        let mut e = i.up();
+        while e < b.len() && b[e] & 0xc0 == 0x80 {
+            e = e.up();
+        }
+        let one = src.span(i, e);
         if has("+-*/%()[]{},=|:<>.", one) {
             out.put(Token { t: Tok::Sym(st(one)), line, col });
-            i += 1;
+            i = i.up();
             continue;
         }
-        return Err(cat!(Pos(line, col), ": unexpected character '", one, '\''));
+        return Err(cat!(pos(line, col), t!(": unexpected character '"), one, '\''));
     }
     if depth > 0 {
         let (c, at) = open;
         let close = if c == b'(' { ')' } else if c == b'[' { ']' } else { '}' };
         return Err(cat!(end, w!(": missing '"), close, w!("' for the '"), c as char, w!("' at "), at));
     }
-    let Pos(line, col) = end;
+    let (line, col) = (end.0 as usize, end.1 as usize);
     out.put(Token { t: Tok::Nl, line, col });
     out.put(Token { t: Tok::Eof, line, col });
     // Join lines: a line starting with '|' continues the previous one, and so
@@ -230,7 +243,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         if t.t == Tok::Nl {
             let mut j = k;
             while j < out.len() && out[j].t == Tok::Nl {
-                j += 1;
+                j = j.up();
             }
             let next_pipe = j < out.len() && sym_is(&out[j].t, b'|');
             let prev_cont = match joined.last() {
@@ -249,7 +262,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         joined.put(t);
-        k += 1;
+        k = k.up();
     }
     Ok(joined)
 }
@@ -273,8 +286,8 @@ pub enum Expr {
     Bin(u8, Box<Expr>, Box<Expr>, Pos),
     Neg(Box<Expr>),
     Not(Box<Expr>),
-    /// A call, and where its name is.
-    Call(String, Vec<Expr>, Vec<Kwarg>, Pos),
+    /// A call, where its name is, and what the name was found to be (see `call_in`).
+    Call(String, Vec<Expr>, Vec<Kwarg>, Pos, Cell<u64>),
     Index(Box<Expr>, Box<Expr>),
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
 }
@@ -284,8 +297,8 @@ type Kwarg = (String, bool, Expr);
 
 #[derive(Drop, Debug)]
 pub enum Stmt {
-    Assign(String, Expr, usize),
-    Def(String, Vec<(String, Option<Expr>)>, Expr),
+    Assign(String, std::rc::Rc<Expr>, usize),
+    Def(std::rc::Rc<Func>),
     Expr(Expr, usize),
 }
 
@@ -322,7 +335,7 @@ impl Parser {
     #[inline(never)]
     fn enter(&mut self) -> bool {
         if self.depth > 200 {
-            self.fail(cat!(self.at(), ": recursion too deep"));
+            self.fail(cat!(self.at(), t!(": recursion too deep")));
             return false;
         }
         self.depth = self.depth.plus(1);
@@ -344,7 +357,7 @@ impl Parser {
     #[inline(never)]
     fn at(&self) -> Pos {
         let t = self.toks.at(self.pos);
-        Pos(t.line, t.col)
+        pos(t.line, t.col)
     }
     #[inline(never)]
     fn next(&mut self) -> Tok {
@@ -355,13 +368,13 @@ impl Parser {
         t
     }
     /// The OP_ operator in lo..=hi that the next token is.
-    #[inline(never)]
     fn op_at(&self, lo: u8, hi: u8) -> Option<u8> {
         match self.peek() {
             Tok::Sym(x) => sym_op(x, lo, hi),
             _ => None,
         }
     }
+    #[inline(never)]
     fn is_sym(&self, c: u8) -> bool {
         sym_is(self.peek(), c)
     }
@@ -438,10 +451,10 @@ impl Parser {
             if !self.skip(b':') {
                 self.expect(b'=');
             }
-            return Stmt::Def(name, params, self.expr());
+            return Stmt::Def(std::rc::Rc::new(Func { name, params, body: self.expr() }));
         }
         match self.key() {
-            Some(name) => Stmt::Assign(name, self.expr(), line),
+            Some(name) => Stmt::Assign(name, std::rc::Rc::new(self.expr()), line),
             None => Stmt::Expr(self.expr(), line),
         }
     }
@@ -471,7 +484,7 @@ impl Parser {
             if self.is_sym(b'(') {
                 self.call_args(&mut args, &mut kwargs);
             }
-            lhs = Expr::Call(name, args, kwargs, at);
+            lhs = Expr::Call(name, args, kwargs, at, Cell::new(0));
         }
         self.depth = self.depth.minus(1);
         lhs
@@ -549,7 +562,6 @@ impl Parser {
         }
     }
 
-    #[inline(never)]
     fn postfix(&mut self) -> Expr {
         let mut a = self.atom();
         while self.skip(b'[') {
@@ -573,14 +585,13 @@ impl Parser {
             }
             args.put(self.expr());
             if !self.skip(b',') && self.goes_on(b')') {
-                self.fail(cat!(self.at(), ": expected ',' or ')' in call, found ", TokText(self.peek())));
+                self.fail(cat!(self.at(), t!(": expected ',' or ')' in call, found "), TokText(self.peek())));
             }
         }
         self.expect(b')');
     }
 
     /// The rest of a list that ends with `c`, after its first item.
-    #[inline(never)]
     fn items(&mut self, first: Expr, c: u8) -> Expr {
         let mut items = vec![first];
         while self.skip(b',') && !self.is_sym(c) {
@@ -603,7 +614,7 @@ impl Parser {
                 let mut args = Vec::new();
                 let mut kwargs = Vec::new();
                 self.call_args(&mut args, &mut kwargs);
-                Expr::Call(name, args, kwargs, at)
+                Expr::Call(name, args, kwargs, at, Cell::new(0))
             }
             t => {
                 let round = sym_is(&t, b'(');
@@ -674,15 +685,19 @@ impl Parser {
 fn explain(p: &Parser, mut e: String) -> String {
     let mut i = p.pos.minus(1);
     while i > 0 && !matches!(p.toks.at(i.minus(1)).t, Tok::Nl) {
+        calm();
         i -= 1;
     }
     if let Tok::Id(w) = &p.toks.at(i).t {
         if among(w, " for if while import from return def ") {
-            put!(e, "; there are no blocks or imports: use [f(i) for i in range(n)], a if c else b, def f(x) = expr");
+            put!(e, t!("; there are no blocks or imports: use [f(i) for i in range(n)], a if c else b, def f(x) = expr"));
         }
     }
     e
 }
+
+/// A parsed script, shared by the frames.
+pub type Program = std::rc::Rc<Vec<Stmt>>;
 
 pub fn parse(src: &str) -> Result<Vec<Stmt>, String> {
     let toks = lex(src)?;
@@ -698,7 +713,7 @@ pub enum Value {
     Num(Real),
     Str(String),
     List(Vec<Value>),
-    Mesh(Box<Mesh>),
+    Mesh(BoxMesh),
     Sym(String),
     Rig(Box<Rig>),
     None,
@@ -712,7 +727,7 @@ impl Clone for Value {
             Value::Num(x) => Value::Num(*x),
             Value::Str(s) => Value::Str(st(s)),
             Value::List(xs) => Value::List(xs.clone()),
-            Value::Mesh(m) => Value::Mesh(Box::new((**m).clone())),
+            Value::Mesh(m) => Value::Mesh(m.dup()),
             Value::Sym(s) => Value::Sym(st(s)),
             Value::Rig(r) => Value::Rig(r.clone()),
             Value::None => Value::None,
@@ -759,7 +774,6 @@ pub const L_SUN: u8 = 3;
 
 impl Light {
     /// A sun (directional light) shining along `dir`, its disk `radius` degrees across.
-    #[inline(never)]
     pub fn sun(dir: V3, color: V3, power: Real, radius: Real) -> Light {
         Light { kind: st("sun"), pos: V3::zero(), dir, color, power, radius, angle: rl(0.0), blend: rl(0.0), size: rl(0.0), size2: rl(0.0) }
     }
@@ -838,6 +852,30 @@ pub struct World {
     pub room: V3,
 }
 
+/// The weather: what falls through the air, the wind, and fog that the lights of the scene light.
+#[derive(Clone, Copy, Debug)]
+pub struct Air {
+    /// How much falls: 0 nothing, 1 a steady fall. How large it is: 1 as usual.
+    pub much: Real,
+    pub size: Real,
+    /// It is rain, not snow.
+    pub rain: bool,
+    /// In metres a second, and how uneven the wind is, 0..1.
+    pub wind: V3,
+    pub gust: Real,
+    /// The lights light the fog.
+    pub lit: bool,
+    /// How thick the snow is that blows along the ground (z = 0), as fog.
+    pub low: Real,
+    /// How wet the rain has made things, 0..1.
+    pub wet: Real,
+    /// The time in seconds, and frames a second: 0 without weather.
+    pub t: Real,
+    pub fps: Real,
+    /// In a render: metres to a unit.
+    pub unit: Real,
+}
+
 #[derive(Drop, Clone, Debug)]
 pub struct RenderSettings {
     pub width: usize,
@@ -883,7 +921,7 @@ pub struct RenderSettings {
 #[derive(Drop)]
 pub struct GlbInstances {
     pub groups: usize,
-    pub placements: Vec<Option<GlbPlacement>>,
+    pub placements: Vec<Option<Box<GlbPlacement>>>,
 }
 
 /// Only live parts retain the source mesh. Reassigning a name or calling del
@@ -891,18 +929,19 @@ pub struct GlbInstances {
 #[derive(Drop)]
 pub struct GlbPlacement {
     pub group: usize,
-    pub source: std::sync::Arc<Mesh>,
+    pub source: std::sync::Arc<BoxMesh>,
     pub transform: Mat,
 }
 
 #[derive(Drop)]
 pub struct Scene {
-    pub parts: Vec<(String, Mesh)>,
+    pub parts: Vec<(String, BoxMesh)>,
     pub glb_instances: Option<GlbInstances>,
     pub last: String,
     pub lights: Vec<Light>,
     pub camera: Camera,
     pub world: World,
+    pub air: Air,
     pub render: RenderSettings,
     pub units: String,
     pub log: Vec<String>,
@@ -983,7 +1022,7 @@ impl Scene {
                 bottom: vf(0.25, 0.23, 0.22),
                 strength: rl(1.0),
                 sky: true,
-                sun_dir: vf(0.4, -0.5, 0.75).norm(),
+                sun_dir: vf(0.4, -0.5, 0.75).norm_in(),
                 sun_color: vf(1.0, 0.95, 0.88),
                 sun_strength: rl(0.0),
                 sun_size: rl(2.0),
@@ -998,6 +1037,7 @@ impl Scene {
                 sweep: V3::zero(),
                 room: V3::zero(),
             },
+            air: Air { much: rl(0.0), size: rl(1.0), rain: false, wind: V3::zero(), gust: rl(0.4), lit: false, low: rl(0.0), wet: rl(0.0), t: rl(0.0), fps: rl(0.0), unit: rl(1.0) },
             render: RenderSettings {
                 width: 640,
                 height: 480,
@@ -1039,6 +1079,12 @@ impl Scene {
         self.parts.iter().any(|p| !p.1.mat.uv().is_empty() && p.1.mat.ti != [0; 5])
     }
 
+    /// Whether a part has a coat of fur.
+    #[inline(never)]
+    pub fn furry(&self) -> bool {
+        self.parts.iter().any(|p| p.1.mat.fur().is_some())
+    }
+
     pub fn has_coat_map(&self) -> bool {
         self.parts.iter().any(|p| p.1.mat.ti[3] > 0) || self.render.ground_mat.ti[3] > 0
     }
@@ -1052,7 +1098,7 @@ impl Scene {
     #[inline(never)]
     pub fn part(&self, name: &str) -> Option<&Mesh> {
         for (n, m) in &self.parts {
-            if is(n, name) {
+            if same(n, name) {
                 return Some(m);
             }
         }
@@ -1060,7 +1106,7 @@ impl Scene {
     }
 
     #[inline(never)]
-    fn set_part(&mut self, name: &str, m: Mesh, placement: Option<GlbPlacement>) {
+    fn set_part(&mut self, name: &str, m: BoxMesh, placement: Option<Box<GlbPlacement>>) {
         self.used.retain(|u| !is(u, name));
         let mut i = 0;
         while i < self.parts.len() {
@@ -1081,7 +1127,6 @@ impl Scene {
         self.last = st(name);
     }
 
-    #[inline(never)]
     pub fn del_part(&mut self, name: &str) {
         let mut i = 0;
         while i < self.parts.len() {
@@ -1099,8 +1144,9 @@ impl Scene {
 
 // ------------------------------------------------------------------ evaluator
 
-#[derive(Drop)]
-struct Func {
+/// A function of the script.
+#[derive(Drop, Debug)]
+pub struct Func {
     name: String,
     params: Vec<(String, Option<Expr>)>,
     body: Expr,
@@ -1120,7 +1166,7 @@ pub struct Interp {
     /// Where the innermost failed call is, for the error.
     err_at: Option<Pos>,
     /// Mesh files read by the CLI, keyed by their path.
-    pub assets: Vec<(String, Mesh)>,
+    pub assets: Vec<(String, BoxMesh)>,
     /// Mesh paths the script asked for that are not loaded yet, with their line.
     pub missing_assets: Vec<(String, usize)>,
     /// Whether a self-crossing outline is an error (`--strict`, the default) or a warning.
@@ -1132,6 +1178,10 @@ pub struct Interp {
     pub held: Held,
     /// The functions of anim.txt, once cycle() has read them, and whether one is running.
     moves: Vec<std::rc::Rc<Func>>,
+    /// A number for what `funcs` is now and one for `moves`, never given twice.
+    defs: [u64; 2],
+    /// Scripts and texts that were parsed before: the next frame needs them again.
+    texts: Vec<(String, Program)>,
     moving: bool,
     /// Every assignment so far that made no part, for jiggle() to run again at earlier times.
     done: Vec<(String, std::rc::Rc<Expr>)>,
@@ -1145,6 +1195,8 @@ pub struct Interp {
     /// leave what it was given in `asked`.
     again: usize,
     asked: Option<Value>,
+    /// And the wind and gravity it was given.
+    push: V3,
     /// Whether the statement has called inst(), which gives a count, not a part.
     inst: bool,
     /// Whether to put parts in `kept`: when the script runs for several frames, and not inside a
@@ -1152,7 +1204,7 @@ pub struct Interp {
     pub keep: bool,
     /// Parts that come out the same in every frame, each with the variables that hold a part and were
     /// read for it, and where the script makes them.
-    kept: Vec<(String, Mesh)>,
+    kept: Vec<(String, BoxMesh)>,
     kept_at: Vec<u64>,
     /// Set by what may differ from frame to frame (the time, and variables made with it, `moved`) and
     /// by what does more than give a value: an expression that ends without it can be kept.
@@ -1163,10 +1215,10 @@ pub struct Interp {
 }
 
 #[derive(Drop)]
-struct Args {
+struct Args<'a> {
     pos: Vec<Value>,
-    kw: Vec<(String, bool, Value)>,
-    fname: String,
+    kw: Vec<(&'a str, bool, Value)>,
+    fname: &'a str,
     /// The keywords looked up so far (each between spaces), and which of `kw` they
     /// matched, so that a keyword nothing asked for can be reported.
     asked: Cell<String>,
@@ -1188,7 +1240,7 @@ const WORDS: &str = " vertical horizontal top_rim bottom_rim outer_rim rim rims 
 const UNITS: &str = " m meter meters metre metres mm millimeter millimeters millimetre millimetres cm centimeter centimeters centimetre centimetres um micron microns micrometer micrometers micrometre micrometres in inch inches ft foot feet ";
 
 /// Sculta's other names for keywords, as " alias:name " pairs.
-const ALIASES: &str = " radius:r segments:segs sides:segs rotate:rot center:at at:center height:h len:h length:h width:w r:w radius:w x:sx w:sx width:sx y:sy d:sy depth:sy z:sz h:sz height:sz thickness:t wall:t count:n major:R minor:r points:pts points:path pts:path points:profile pts:profile r_out:ro outer:ro r_in:ri inner:ri r_bot:r0 r_bottom:r0 r_top:r1 subdivisions:subdiv level:subdiv levels:subdiv level:levels n:levels m:metallic r:roughness emissive_strength:emission_strength opacity:alpha a:alpha grid:rows points:rows pts:rows closed:wrap_u z:teeth n:teeth m:module pa:pressure_angle bore_r:bore r_min:r_minor r_in:r_minor r0:r_minor r:r_minor r_maj:r_major r_out:r_major r1:r_major p:pitch n:turns p:part tag:name amount:amt r:r0 r:ro rough:roughness target:look position:at pos:at energy:power intensity:power ";
+const ALIASES: &str = " thickness:thick width:thick radius:r segments:segs sides:segs rotate:rot center:at at:center height:h len:h length:h width:w r:w radius:w x:sx w:sx width:sx y:sy d:sy depth:sy z:sz h:sz height:sz thickness:t wall:t count:n major:R minor:r points:pts points:path pts:path points:profile pts:profile r_out:ro outer:ro r_in:ri inner:ri r_bot:r0 r_bottom:r0 r_top:r1 subdivisions:subdiv level:subdiv levels:subdiv level:levels n:levels m:metallic r:roughness emissive_strength:emission_strength opacity:alpha a:alpha grid:rows points:rows pts:rows closed:wrap_u z:teeth n:teeth m:module pa:pressure_angle bore_r:bore r_min:r_minor r_in:r_minor r0:r_minor r:r_minor r_maj:r_major r_out:r_major r1:r_major p:pitch n:turns p:part tag:name amount:amt r:r0 r:ro rough:roughness target:look position:at pos:at energy:power intensity:power deg:degree pts:points ";
 
 /// The round shapes, which take a diameter, d= or diameter=, in place of r= (or r0=, ro=).
 const ROUND: &str = " cyl cylinder cone sphere uvsphere icosphere pipe tube_cyl polygon ngon tube arc_tube ";
@@ -1207,14 +1259,13 @@ fn halve(v: &mut Value) {
     }
 }
 
-impl Args {
+impl Args<'_> {
     /// Turns d= of a round shape into r=.
     #[inline(never)]
     fn diameters(&mut self) {
         for (k, alias, v) in self.kw.iter_mut() {
-            if (w!("d").is(k) || w!("diameter").is(k)) && among(&self.fname, ROUND) {
-                k.truncate(0);
-                put!(*k, 'r');
+            if (w!("d").is(k) || w!("diameter").is(k)) && among(self.fname, ROUND) {
+                *k = "r";
                 *alias = true;
                 halve(v);
             }
@@ -1222,10 +1273,10 @@ impl Args {
     }
     /// mesh(0, name), moved out of the call rather than copied when it is a mesh.
     #[inline(never)]
-    fn base(&mut self, name: Word) -> Result<Mesh, String> {
+    fn base(&mut self, name: Word) -> Result<BoxMesh, String> {
         if self.get(0, name).is_some() && self.kw(name).is_none() {
             if let Some(Value::Mesh(m)) = self.pos.get_mut(0) {
-                return Ok(std::mem::replace(&mut **m, Mesh::new()));
+                return Ok(std::mem::replace(m, Mesh::new()));
             }
         }
         self.mesh(0, name)
@@ -1263,9 +1314,7 @@ impl Args {
         if asked.is_empty() {
             put!(asked, ' ');
         }
-        if !among(name, &asked) {
-            put!(asked, name, ' ');
-        }
+        put!(asked, name, ' ');
         self.asked.set(asked);
         let mut j = 0;
         while j < self.kw.len() {
@@ -1283,24 +1332,31 @@ impl Args {
     #[inline(never)]
     fn unknown(&self) -> Result<(), String> {
         let (n, k) = (self.pos.len(), self.npos.get());
-        if n > k && !among(&self.fname, " print min max sum len str range zip clips ") {
+        if n > k && !among(self.fname, " print min max sum len str range zip clips ") {
             // The part before | is the first argument; count only those written in the call.
             let off = if k > 0 && matches!(self.pos.first(), Some(Value::Mesh(_))) { 1 } else { 0 };
-            return Err(cat!(self.fname, w!(": takes "), k.minus(off), " positional arguments, got ", n.minus(off), "; name the others"));
+            return Err(cat!(self.fname, w!(": takes "), k.minus(off), t!(" positional arguments, got "), n.minus(off), t!("; name the others")));
         }
         let w = self.twice.take();
         if !w.is_empty() {
-            return Err(cat!(self.fname, w!(": '"), w, "' is given both by position and by keyword"));
+            return Err(cat!(self.fname, w!(": '"), w, t!("' is given both by position and by keyword")));
         }
         let mut j = 0;
         while j < self.kw.len() {
             if self.used.get() >> ((j & 63) as u32) & 1 == 0 {
                 let k = &self.kw.at(j).0;
-                let asked = self.asked.take();
+                let all = self.asked.take();
+                // Each one once.
+                let mut asked = st(" ");
+                for w in all.split_whitespace() {
+                    if !among(w, &asked) {
+                        put!(asked, w, ' ');
+                    }
+                }
                 let hint = closest(k, &asked, "; did you mean '", "'?");
                 // A long list only when there is nothing better to say.
                 let all = if hint.is_empty() || asked.len() < 99 { cat!(w!(" (valid:"), asked.span(0, asked.len().max(1).minus(1)), ')') } else { String::new() };
-                return Err(cat!(self.fname, ": unknown keyword '", k, '\'', hint, &all));
+                return Err(cat!(self.fname, t!(": unknown keyword '"), k, '\'', hint, &all));
             }
             j += 1;
         }
@@ -1327,7 +1383,7 @@ impl Args {
             Value::Num(v) => *v,
             Value::Sym(s) if is_true(s) => rl(1.0),
             Value::Sym(s) if is_false(s) => rl(0.0),
-            v => self.fail(not_number(&self.fname, name, v), dflt),
+            v => self.fail(not_number(self.fname, name, v), dflt),
         }
     }
     /// A point from the second argument on: (x, y, z), or its three numbers.
@@ -1341,16 +1397,16 @@ impl Args {
     #[inline(never)]
     fn req(&self, i: usize, name: Word) -> Real {
         match self.get(i, name) {
-            None => self.fail(missing(&self.fname, &name.text()), rl(1.0)),
+            None => self.fail(missing(self.fname, &name.text()), rl(1.0)),
             Some(Value::Num(v)) => *v,
-            Some(v) => self.fail(not_number(&self.fname, &name.text(), v), rl(1.0)),
+            Some(v) => self.fail(not_number(self.fname, &name.text(), v), rl(1.0)),
         }
     }
     #[inline(never)]
     fn vec3(&self, i: usize, name: Word, dflt: V3) -> V3 {
         match self.get(i, name) {
             None => dflt,
-            Some(v) => match to_v3(v) { Some(x) => x, None => self.fail(bad_arg(&self.fname, &name.text(), "(x, y, z)", ""), dflt) },
+            Some(v) => match to_v3(v) { Some(x) => x, None => self.fail(bad_arg(self.fname, &name.text(), "(x, y, z)", ""), dflt) },
         }
     }
     /// A colour argument (see `colour`), in linear light.
@@ -1358,7 +1414,7 @@ impl Args {
     fn col(&self, i: usize, name: Word, dflt: V3) -> V3 {
         match self.get(i, name) {
             None => dflt,
-            Some(v) => match colour(v) { Some(x) => x, None => self.fail(bad_arg(&self.fname, &name.text(), "(r, g, b) or \"#rrggbb\"", ""), dflt) },
+            Some(v) => match colour(v) { Some(x) => x, None => self.fail(bad_arg(self.fname, &name.text(), "(r, g, b) or \"#rrggbb\"", ""), dflt) },
         }
     }
     #[inline(never)]
@@ -1375,7 +1431,7 @@ impl Args {
         match self.get(i, w!("axis")) {
             None => dflt,
             Some(Value::Str(s) | Value::Sym(s)) if s.len() == 1 && has("xyzXYZ", s) => axis_index(s),
-            Some(v) => self.fail(cat!(self.fname, ": axis must be x, y or z, not a ", v.kind(), " (quote it if a variable has that name)"), dflt),
+            Some(v) => self.fail(cat!(self.fname, t!(": axis must be x, y or z, not a "), v.kind(), t!(" (quote it if a variable has that name)")), dflt),
         }
     }
     /// A word that must be one of the space-separated words of `ok`: its place in that list.
@@ -1408,10 +1464,10 @@ impl Args {
             _ => dflt,
         }
     }
-    fn mesh(&self, i: usize, name: Word) -> Result<Mesh, String> {
+    fn mesh(&self, i: usize, name: Word) -> Result<BoxMesh, String> {
         match self.get(i, name) {
-            Some(v) => match to_mesh(v) { Some(x) => Ok(x), None => Err(bad_arg(&self.fname, &name.text(), "a mesh", "")) },
-            None => Err(cat!(self.fname, ": missing mesh argument '", name, '\'')),
+            Some(v) => match to_mesh(v) { Some(x) => Ok(x), None => Err(bad_arg(self.fname, &name.text(), "a mesh", "")) },
+            None => Err(cat!(self.fname, t!(": missing mesh argument '"), name, '\'')),
         }
     }
 }
@@ -1425,29 +1481,31 @@ fn not_number(fname: &str, name: &str, v: &Value) -> String {
 #[inline(never)]
 fn named(p: &str, w: &str) -> bool {
     let (b, n) = (p.as_bytes(), w.len());
-    let mut i = n.plus(1);
+    let mut i = n.up();
     while i < b.len() && is_digit(*b.at(i)) {
         i = i.up();
     }
-    b.get(..n) == Some(w.as_bytes()) && (b.len() == n || (b.len() > n.plus(1) && *b.at(n) == b'_' && i == b.len()))
+    b.get(..n) == Some(w.as_bytes()) && (b.len() == n || (b.len() > n.up() && *b.at(n) == b'_' && i == b.len()))
 }
 
-/// Appends the meshes in `v`, lists included, to `r` (the first one is copied, look and all).
+/// Moves the meshes in `v`, lists included, to the end of `r` (the first one with its look and all).
 #[inline(never)]
-fn gather(v: &Value, r: &mut Mesh) {
+fn gather(v: &mut Value, r: &mut BoxMesh) {
     match v {
-        Value::Mesh(m) if r.verts.is_empty() => *r = (**m).clone(),
+        Value::Mesh(m) if r.verts.is_empty() => std::mem::swap(r, m),
         Value::Mesh(m) => {
             r.uv_with(m);
-            r.append(m);
+            r.take(m);
         }
         Value::List(xs) => {
-            for x in xs {
+            for x in xs.iter_mut() {
                 gather(x, r);
             }
         }
         _ => {}
     }
+    // What is left goes at once: a join of many small parts needs their room.
+    discard(std::mem::replace(v, Value::None));
 }
 
 /// `F: argument 'NAME' must be WHAT`, then `tail`.
@@ -1472,7 +1530,7 @@ fn closest(w: &str, words: &str, pre: &str, post: &str) -> String {
     while i < ws.len() {
         let mut j = i;
         while j < ws.len() && (*ws.at(j)) != b' ' {
-            j += 1;
+            j = j.up();
         }
         let d = edits(w, words.span(i, j));
         if d < best.2 && j > i {
@@ -1513,12 +1571,12 @@ fn edits(a: &str, b: &str) -> usize {
 
 #[inline(never)]
 fn missing(fname: &str, name: &str) -> String {
-    cat!(fname, ": missing argument '", name, '\'')
+    cat!(fname, t!(": missing argument '"), name, '\'')
 }
 
 #[inline(never)]
 fn bad_at(fname: &str) -> String {
-    cat!(fname, ": at= must be (x,y,z) or a list of them")
+    cat!(fname, t!(": at= must be (x,y,z) or a list of them"))
 }
 
 #[inline(never)]
@@ -1537,7 +1595,7 @@ fn pivot_mode(s: &str) -> Result<u8, String> {
         "origin" => Ok(2),
         "center" => Ok(3),
         "base" => Ok(4),
-        _ => Err(cat!("pivot: unknown pivot '", s, "' (origin center base)")),
+        _ => Err(cat!(t!("pivot: unknown pivot '"), s, t!("' (origin center base)"))),
     }
 }
 
@@ -1609,9 +1667,9 @@ fn is_meshes(v: &Value) -> bool {
     }
 }
 
-fn to_mesh(v: &Value) -> Option<Mesh> {
+fn to_mesh(v: &Value) -> Option<BoxMesh> {
     match v {
-        Value::Mesh(m) => Some((**m).clone()),
+        Value::Mesh(m) => Some(m.dup()),
         Value::List(xs) => {
             let mut parts = Vec::new();
             for x in xs {
@@ -1638,6 +1696,7 @@ fn to_pts2(v: &Value) -> Option<Vec<(Real, Real)>> {
     }
 }
 
+#[inline(never)]
 fn to_pts3(v: &Value) -> Option<Vec<V3>> {
     match v {
         Value::List(xs) => {
@@ -1653,7 +1712,7 @@ fn to_pts3(v: &Value) -> Option<Vec<V3>> {
 
 /// loft(): Sculta's [(z, [(x, y), ...]), ...] or Bob's [[(x, y, z), ...], ...] sections.
 #[inline(never)]
-fn loft_prim(a: &Args) -> Result<Mesh, String> {
+fn loft_prim(a: &Args) -> Result<BoxMesh, String> {
     let xs = match a.get(0, w!("sections")) { Some(Value::List(xs)) => xs.clone(), _ => Vec::new() };
     let zs = z_sections(&xs);
     // Every keyword of either form is known, whichever form the sections take.
@@ -1666,7 +1725,7 @@ fn loft_prim(a: &Args) -> Result<Mesh, String> {
         if exact && !same {
             discard(xs);
             discard(zs);
-            return Err(st("loft: exact=true needs sections of one point count"));
+            return Err(t!("loft: exact=true needs sections of one point count").text());
         }
         let n = if same { k } else { count_of(a, 1, w!("segs"), rl(24.0), 8.0, 128.0)?.max(k) };
         let t = a.num(2, w!("t"), rl(0.0));
@@ -1694,7 +1753,7 @@ fn loft_prim(a: &Args) -> Result<Mesh, String> {
     discard(zs);
     if m.faces.is_empty() {
         discard(m);
-        return Err(st("loft: needs 2 or more sections: [(x,y,z), ...] of one point count (3 or more; one point is a tip), or Sculta's (z, [(x, y), ...]) at different z"));
+        return Err(t!("loft: needs 2 or more sections: [(x,y,z), ...] of one point count (3 or more; one point is a tip), or Sculta's (z, [(x, y), ...]) at different z").text());
     }
     weld(&mut m, rl(1e-12));
     Ok(m)
@@ -1702,7 +1761,7 @@ fn loft_prim(a: &Args) -> Result<Mesh, String> {
 
 /// sheet(rows, t=0.02, wrap_u=false): Sculta's thickened grid of points.
 #[inline(never)]
-fn sheet_prim(a: &Args) -> Result<Mesh, String> {
+fn sheet_prim(a: &Args) -> Result<BoxMesh, String> {
     let mut g = Vec::new();
     if let Some(Value::List(rows)) = a.get(0, w!("rows")) {
         for r in rows {
@@ -1714,7 +1773,7 @@ fn sheet_prim(a: &Args) -> Result<Mesh, String> {
     discard(g);
     if m.faces.is_empty() || t <= rl(1e-6) {
         discard(m);
-        return Err(st("sheet: needs 2 or more rows of the same number (2 or more, 3 with wrap_u) of (x,y,z) points and t > 0"));
+        return Err(t!("sheet: needs 2 or more rows of the same number (2 or more, 3 with wrap_u) of (x,y,z) points and t > 0").text());
     }
     Ok(m)
 }
@@ -1799,9 +1858,8 @@ fn fmt_num(v: Real) -> String {
 }
 
 /// A mesh value. One shared copy of the allocation instead of one at every operation.
-#[inline(never)]
-fn mesh_val(m: Mesh) -> Value {
-    Value::Mesh(Box::new(m))
+fn mesh_val(m: BoxMesh) -> Value {
+    Value::Mesh(m)
 }
 
 const OP_ADD: u8 = 0;
@@ -1858,12 +1916,12 @@ fn sym_op(s: &str, lo: u8, hi: u8) -> Option<u8> {
 /// Index `n` into a list of `len`, from its end when negative.
 #[inline(never)]
 fn list_index(n: Real, len: usize) -> Result<usize, String> {
-    let mut k = n.to_i64_in() as i64;
+    let mut k = n.to_i64() as i64;
     if k < 0 {
         k = k.plus(len.i64());
     }
     if k < 0 || k as usize >= len {
-        return Err(cat!(w!("index "), n, " out of range (length ", len, ')'));
+        return Err(cat!(w!("index "), n, t!(" out of range (length "), len, ')'));
     }
     Ok(k as usize)
 }
@@ -1898,7 +1956,7 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), moving: false, swings: Vec::new(), pick: 0, clip: 0, again: 0, asked: None, inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), pick: 0, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, kept: Vec::new(), kept_at: Vec::new(), timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -1912,8 +1970,44 @@ impl Interp {
         std::mem::swap(&mut self.moves, &mut old.moves);
         std::mem::swap(&mut self.kept, &mut old.kept);
         std::mem::swap(&mut self.kept_at, &mut old.kept_at);
+        std::mem::swap(&mut self.texts, &mut old.texts);
+        self.defs = old.defs;
+        self.renew();
         self.pick = old.pick;
         self.held = old.held;
+        discard(old);
+    }
+
+    /// Forgets the variables, which hold a copy of each part, once the script has run.
+    #[inline(never)]
+    pub fn forget(&mut self) {
+        self.vars.clear();
+    }
+
+    /// To be called when `funcs` changes.
+    #[inline(never)]
+    fn renew(&mut self) {
+        self.defs[0] = self.defs[0].max(self.defs[1]).plus(1);
+    }
+
+    /// Parses `s` and applies the --set of a run, or gives what came of it before.
+    #[inline(never)]
+    pub fn parsed(&mut self, s: &str, sets: &Vec<String>) -> Result<Program, String> {
+        for (t, p) in &self.texts {
+            if same(t, s) {
+                return Ok(p.clone());
+            }
+        }
+        let mut p = parse(s)?;
+        for x in sets {
+            crate::cli::set_var(&mut p, x)?;
+        }
+        let p = std::rc::Rc::new(p);
+        // Only for the next frame: a copy for nothing can cost more than the parsing of a small script.
+        if self.keep && self.texts.len() < 64 {
+            self.texts.put((st(s), p.clone()));
+        }
+        Ok(p)
     }
 
     /// Forgets the parts used since `n` were.
@@ -1935,16 +2029,18 @@ impl Interp {
         let mut i = self.vars.len();
         while i > 0 {
             i -= 1;
-            if is(&(*self.vars.at(i)).0, name) {
+            if same(&(*self.vars.at(i)).0, name) {
                 return Some((*self.vars.at(i)).1.clone());
             }
         }
         None
     }
 
+    #[inline(never)]
     fn set_var(&mut self, name: &str, v: Value) {
         let mut i = self.vars.len();
         while i > 0 {
+            calm();
             i -= 1;
             if is(&(*self.vars.at(i)).0, name) {
                 (*self.vars.at_mut(i)).1 = v;
@@ -1976,9 +2072,9 @@ impl Interp {
             Ok(v) => match (e, &v) {
                 (Expr::Name(_), Value::Sym(w)) if assign && !among(w, WORDS) => self.unknown_name(w),
                 (Expr::Name(_), _) => return Ok(v),
-                (_, Value::Num(x)) if assign && !x.is_finite() => cat!("non-finite numeric result (", *x, ')'),
+                (_, Value::Num(x)) if assign && !x.is_finite() => cat!(t!("non-finite numeric result ("), *x, ')'),
                 // As in Sculta, a lone part before any other is kept, as "result" (see run).
-                (_, x) if !assign && is_meshes(x) && !self.scene.parts.is_empty() => st("a part made on a line of its own is thrown away; give it a name (part = ...)"),
+                (_, x) if !assign && is_meshes(x) && !self.scene.parts.is_empty() => t!("a part made on a line of its own is thrown away; give it a name (part = ...)").text(),
                 _ => return Ok(v),
             },
         };
@@ -2011,13 +2107,13 @@ impl Interp {
     /// that went into it can differ.
     #[inline(never)]
     fn eval_kept(&mut self, e: &Expr, at: Pos) -> Result<Value, String> {
-        let at = pkey(at.0.u32(), at.1.u32());
+        let at = pkey(at.0, at.1);
         let n = self.kept.len();
         let (mut i, mut size) = (0, 0usize);
         while i < n {
             if *self.kept_at.at(i) == at {
                 let (read, m) = self.kept.at(i);
-                let (read, v) = (st(read), mesh_val(m.clone()));
+                let (read, v) = (st(read), mesh_val(m.dup()));
                 let mut from = 0;
                 while let Some(to) = find(&read, " ", from) {
                     self.note_read(read.as_str().span(from, to));
@@ -2027,7 +2123,7 @@ impl Interp {
                 return Ok(v);
             }
             size = size.plus(self.kept.at(i).1.verts.len());
-            i = i.plus(1);
+            i = i.up();
         }
         let timed = std::mem::replace(&mut self.timed, false);
         let mut read = std::mem::take(&mut self.read);
@@ -2041,7 +2137,7 @@ impl Interp {
                     discard(self.kept.pop());
                     self.kept_at.pop();
                 }
-                self.kept.put((st(&self.read), (**m).clone()));
+                self.kept.put((st(&self.read), m.dup()));
                 self.kept_at.put(at);
             }
         }
@@ -2058,22 +2154,21 @@ impl Interp {
     }
 
     /// Runs a parsed script (see `parse`).
-    pub fn run(&mut self, mut prog: Vec<Stmt>) -> Result<(), String> {
-        // Taken from the end of a reversed list, which keeps the code for a partly used
-        // iterator of statements out.
-        prog.reverse();
-        while let Some(st) = prog.pop() {
+    pub fn run(&mut self, prog: &Vec<Stmt>) -> Result<(), String> {
+        for st in prog {
+            calm();
             match st {
-                Stmt::Def(name, params, body) => {
-                    self.funcs.put(std::rc::Rc::new(Func { name, params, body }));
+                Stmt::Def(f) => {
+                    self.renew();
+                    self.funcs.put(f.clone());
                 }
                 Stmt::Assign(name, e, line) => {
+                    let line = *line;
                     self.line = line;
                     self.inst = false;
                     self.timed = false;
-                    let e = std::rc::Rc::new(e);
-                    self.done.put((crate::text::st(&name), e.clone()));
-                    let v = self.stmt_value(&e, line, true)?;
+                    self.done.put((crate::text::st(name), e.clone()));
+                    let v = self.stmt_value(e, line, true)?;
                     let v = match v {
                         Value::List(_) if is_meshes(&v) && !name.starts_with('_') => mesh_val(to_mesh(&v).unwrap()),
                         other => other,
@@ -2082,7 +2177,7 @@ impl Interp {
                         self.done.pop();
                     }
                     if let Value::Mesh(m) = v {
-                        let mut mm = *m;
+                        let mut mm = m;
                         if mm.smooth == rl(0.0) {
                             mm.smooth = self.scene.default_smooth;
                         }
@@ -2091,29 +2186,30 @@ impl Interp {
                             if let Some(c) = self.loose {
                                 let n = shells(&mm);
                                 if n > 1 {
-                                    self.note(cat!(&name, w!(" is "), n, " separate pieces: what was added near (", Fixed(c.x, 3), w!(", "), Fixed(c.y, 3), w!(", "), Fixed(c.z, 3), ") does not touch the rest"));
+                                    self.note(cat!(name, w!(" is "), n, t!(" separate pieces: what was added near ("), Fixed(c.x, 3), w!(", "), Fixed(c.y, 3), w!(", "), Fixed(c.z, 3), t!(") does not touch the rest")));
                                 }
                             }
-                            self.scene.set_part(&name, mm.clone(), None);
+                            self.scene.set_part(name, mm.dup(), None);
                         }
                         self.loose = None;
-                        self.set_var(&name, mesh_val(mm));
+                        self.set_var(name, mesh_val(mm));
                     } else {
-                        self.set_var(&name, v);
+                        self.set_var(name, v);
                     }
-                    self.note_moved(&name);
+                    self.note_moved(name);
                 }
                 Stmt::Expr(e, line) => {
+                    let line = *line;
                     self.line = line;
                     self.inst = false;
                     self.timed = false;
-                    let v = self.stmt_value(&e, line, false)?;
+                    let v = self.stmt_value(e, line, false)?;
                     if is_meshes(&v) && self.scene.parts.is_empty() {
                         let mut mm = to_mesh(&v).unwrap();
                         if mm.smooth == rl(0.0) {
                             mm.smooth = self.scene.default_smooth;
                         }
-                        self.scene.set_part("result", mm.clone(), None);
+                        self.scene.set_part("result", mm.dup(), None);
                         self.set_var("result", mesh_val(mm));
                         self.note_moved("result");
                     }
@@ -2125,12 +2221,13 @@ impl Interp {
 
     fn eval(&mut self, e: &Expr) -> Result<Value, String> {
         if self.eval_depth > 1000 {
-            return Err(st("recursion too deep"));
+            return Err(t!("recursion too deep").text());
         }
         self.eval_depth = self.eval_depth.plus(1);
         let r = match e {
+            Expr::Num(v) => Ok(Value::Num(*v)),
             // What comes with --set is on the first line of a text of its own.
-            Expr::Call(_, _, _, at) | Expr::Bin(_, _, _, at) if self.keep && at.0 > 1 => self.eval_kept(e, *at),
+            Expr::Call(_, _, _, at, _) | Expr::Bin(_, _, _, at) if self.keep && at.0 > 1 => self.eval_kept(e, *at),
             _ => self.eval_inner(e),
         };
         self.eval_depth = self.eval_depth.minus(1);
@@ -2183,7 +2280,7 @@ impl Interp {
                 let it = self.eval(iter)?;
                 let xs = match it {
                     Value::List(xs) => xs,
-                    v => return Err(cat!("cannot iterate over a ", v.kind())),
+                    v => return Err(cat!(t!("cannot iterate over a "), v.kind())),
                 };
                 let mark = self.vars.len();
                 let mut out = Vec::new();
@@ -2201,7 +2298,7 @@ impl Interp {
                                     i += 1;
                                 }
                             }
-                            _ => return Err(st("cannot unpack a non-list in a comprehension")),
+                            _ => return Err(t!("cannot unpack a non-list in a comprehension").text()),
                         }
                     }
                     let pass = match filt {
@@ -2224,6 +2321,7 @@ impl Interp {
                 Value::List(groups) => {
                     let mut out = Vec::new();
                     for g in groups {
+                        calm();
                         match g {
                             Value::List(xs) => {
                                 for x in xs {
@@ -2244,7 +2342,7 @@ impl Interp {
                     for x in xs {
                         match x {
                             Value::Num(v) => out.put(Value::Num(-v)),
-                            _ => return Err(st("cannot negate a list of non-numbers")),
+                            _ => return Err(t!("cannot negate a list of non-numbers").text()),
                         }
                     }
                     Ok(Value::List(out))
@@ -2302,7 +2400,7 @@ impl Interp {
                 }
                 binop(*op, av, bv)
             }
-            Expr::Call(name, args, kwargs, at) => {
+            Expr::Call(name, args, kwargs, at, what) => {
                 let mark = self.scene.used.len();
                 let mut pos = room(args.len());
                 for a in args {
@@ -2310,17 +2408,17 @@ impl Interp {
                 }
                 let mut kw = room(kwargs.len());
                 for (k, alias, v) in kwargs {
-                    kw.put((st(k), *alias, self.eval(v)?));
+                    kw.put((k.as_str(), *alias, self.eval(v)?));
                 }
                 // A part that is only measured is still shown and written.
                 if self.scene.used.len() > mark && among(name, " volume bbox section clearance print ") {
                     self.unuse(mark);
                 }
                 if let (true, Some(Expr::Name(n))) = (is(name, "inst") || is(name, "instance"), args.first()) {
-                    kw.put((w!("_n").text(), false, Value::Str(st(n.trim_start_matches('_')))));
+                    kw.put(("_n", false, Value::Str(st(n.trim_start_matches('_')))));
                 }
-                let mut a = Args { pos, kw, fname: st(name), asked: Cell::new(String::new()), used: Cell::new(0), npos: Cell::new(0), twice: Cell::new(String::new()), bad: Cell::new(String::new()) };
-                let r = self.call(name, &mut a).and_then(|v| a.unknown().map(|_| v));
+                let mut a = Args { pos, kw, fname: name, asked: Cell::new(String::new()), used: Cell::new(0), npos: Cell::new(0), twice: Cell::new(String::new()), bad: Cell::new(String::new()) };
+                let r = self.call(name, &mut a, what).and_then(|v| a.unknown().map(|_| v));
                 if let Err(e) = r {
                     if self.err_at.is_none() {
                         self.err_at = Some(*at);
@@ -2352,7 +2450,7 @@ impl Interp {
                 while i > 0 {
                     i -= 1;
                     let (k, v) = self.vars.at(i);
-                    if is(k, n) {
+                    if same(k, n) {
                         self.timed = self.timed || which(n, &self.moved) != usize::MAX;
                         path.put(i);
                         return Ok(matches!(v, Value::List(_)));
@@ -2382,6 +2480,7 @@ impl Interp {
     fn at_path(&self, path: &Vec<usize>) -> &Value {
         let mut v = &self.vars.at(*path.at(0)).1;
         for i in path.iter().skip(1) {
+            calm();
             if let Value::List(xs) = v {
                 v = xs.at(*i);
             }
@@ -2391,7 +2490,7 @@ impl Interp {
 
     fn call_user(&mut self, idx: usize, a: &Args) -> Result<Value, String> {
         if self.depth > 200 {
-            return Err(st("recursion too deep"));
+            return Err(t!("recursion too deep").text());
         }
         let func = (*self.funcs.at(idx)).clone();
         let params = &func.params;
@@ -2405,7 +2504,7 @@ impl Interp {
                 Some(v) => Ok(v.clone()),
                 None => match dflt {
                     Some(d) => self.eval(d),
-                    None => Err(missing(&a.fname, pname)),
+                    None => Err(missing(a.fname, pname)),
                 },
             };
             match v {
@@ -2421,30 +2520,41 @@ impl Interp {
         let r = self.eval(&func.body);
         self.depth = self.depth.minus(1);
         self.vars.truncate(mark);
+        discard(func);
         r
     }
 
-    fn call(&mut self, name: &str, a: &mut Args) -> Result<Value, String> {
-        let v = self.call_in(name, a);
+    fn call(&mut self, name: &str, a: &mut Args, what: &Cell<u64>) -> Result<Value, String> {
+        let v = self.call_in(name, a, what);
         let e = a.bad.take();
         if e.is_empty() { v } else { Err(e) }
     }
 
     #[inline(never)]
-    fn call_in(&mut self, name: &str, a: &mut Args) -> Result<Value, String> {
-        let mut i = 0;
-        while i < self.funcs.len() {
-            if is(&self.funcs[i].name, name) {
-                let keep = std::mem::replace(&mut self.keep, false);
-                let r = self.call_user(i, a);
-                self.keep = keep;
-                return r;
+    fn call_in(&mut self, name: &str, a: &mut Args, what: &Cell<u64>) -> Result<Value, String> {
+        // What the name is stays the same until functions are defined: one of the math functions,
+        // OP for an operation on meshes, or OWN and up for one of the script's own functions.
+        let mut k = what.get().wrapping_sub(self.defs[0] << 32) as usize;
+        if what.get() >> 32 != self.defs[0] {
+            let mut i = 0;
+            while i < self.funcs.len() && !same(&self.funcs[i].name, name) {
+                i = i.up();
             }
-            i += 1;
+            k = if i < self.funcs.len() { OWN.plus(i) } else { which(name, MATH).min(OP - 1) };
+            what.set(self.defs[0] << 32 | k as u64);
         }
-        // Math.
-        if let Some(v) = math_fn(name, &a)? {
+        if k >= OWN {
+            let keep = std::mem::replace(&mut self.keep, false);
+            let r = self.call_user(k.minus(OWN), a);
+            self.keep = keep;
+            return r;
+        }
+        if let Some(v) = math_fn(k, name, &a)? {
             return Ok(v);
+        }
+        if k == OP {
+            a.diameters();
+            return self.op(name, a);
         }
         // Primitives.
         a.diameters();
@@ -2456,6 +2566,7 @@ impl Interp {
             return Ok(v);
         }
         // Operations on meshes (first argument).
+        what.set(self.defs[0] << 32 | OP as u64);
         self.op(name, a)
     }
 
@@ -2495,7 +2606,7 @@ impl Interp {
                     if w!("once").is(w) {
                         continue;
                     }
-                    (w.as_str(), Some(v))
+                    (*w, Some(v))
                 }
             };
             let kind = anim::kind_of(w);
@@ -2511,7 +2622,7 @@ impl Interp {
             self.scene.clips.put(Clip::new(w, secs, kind.unwrap_or(0) < anim::ONCE && !once.iter().any(|x| is(word(x), w))));
         }
         if !bad.is_empty() || self.scene.clips.is_empty() {
-            return Err(cat!("clips: takes the names of all clips, each once, in one call before what moves, with the seconds of those that cycle() does not know: clips(\"idle\", \"walk\", spin=1.5), not '", bad, '\''));
+            return Err(cat!(t!("clips: takes the names of all clips, each once, in one call before what moves, with the seconds of those that cycle() does not know: clips(\"idle\", \"walk\", spin=1.5), not '"), bad, '\''));
         }
         let [mut f, n, fps] = self.time;
         let mut i = self.pick.saturating_sub(1);
@@ -2532,6 +2643,7 @@ impl Interp {
         let name = st(&self.scene.clips.at(i).name);
         self.set_var("clip", Value::Str(name));
         self.note_moved("clip");
+        discard(once);
         Ok(Value::None)
     }
 
@@ -2545,7 +2657,7 @@ impl Interp {
         let bird = k == 3 || k == 4;
         let size = match r.find(if bird { "wingtip_l" } else { "foot_l" }, false) {
             Some(i) if kind.is_some() && (k < anim::ONCE || r.find("hips", false).is_some()) => if bird { r.get(i).tail.x * 2.0 } else { r.limb(i) },
-            _ => return Err(st("cycle: takes a skeleton and \"walk\", \"run\" or \"idle\" (biped, quadruped), \"jump\", \"turn\", \"wave\" or \"attack\" (biped), or \"flap\" or \"glide\" (bird)")),
+            _ => return Err(t!("cycle: takes a skeleton and \"walk\", \"run\" or \"idle\" (biped, quadruped), \"jump\", \"turn\", \"wave\" or \"attack\" (biped), or \"flap\" or \"glide\" (bird)").text()),
         };
         let [f, len, fps] = self.time;
         let secs = len / fps;
@@ -2567,16 +2679,19 @@ impl Interp {
         }
         // The script's own functions stay out of it.
         std::mem::swap(&mut self.funcs, &mut self.moves);
+        self.defs = [self.defs[1], self.defs[0]];
         self.moving = true;
         let keep = std::mem::replace(&mut self.keep, false);
         if self.funcs.is_empty() {
-            self.run(parse(&unpacked(0, packed::ANIM))?)?;
+            let p = self.parsed(&unpacked(0, packed::ANIM), &Vec::new())?;
+            self.run(&p)?;
         }
         let v = self.eval_text(&cat!('_', name, w!("()")));
         self.moving = false;
         self.keep = keep;
         self.timed = true;
         std::mem::swap(&mut self.funcs, &mut self.moves);
+        self.defs = [self.defs[1], self.defs[0]];
         self.vars.truncate(mark);
         let v = v?;
         // Standing on the spot, the ground moves.
@@ -2612,18 +2727,20 @@ impl Interp {
             a.npos.set(a.pos.len());
             return Ok(v);
         }
+        let push = a.vec3(99, w!("wind"), V3::zero()).sub(v3(rl(0.0), rl(0.0), a.num(99, w!("gravity"), rl(0.0))));
         if self.again == 2 {
             self.asked = Some(v);
+            self.push = push;
             return Err(String::new());
         }
         let Value::Rig(now) = &mut v else { return Err(bad_arg("jiggle", "rig", "a pose", "")) };
         let hz = clamp(a.num(99, w!("stiffness"), rl(3.0)), rl(0.05), rl(1000.0));
-        let push = a.vec3(99, w!("wind"), V3::zero()).sub(v3(rl(0.0), rl(0.0), a.num(99, w!("gravity"), rl(0.0))));
-        let s = Spring { hz, sag: push.mul(rl(1.0) / (hz * hz * 4.0 * PI * PI)), damp: clamp(a.num(99, w!("damping"), rl(0.2)), rl(0.0), rl(0.99)), radius: a.num(99, w!("radius"), rl(0.05)), bend: clamp(a.num(99, w!("bend"), rl(60.0)), rl(0.1), rl(180.0)) * PI / 180.0, slide: a.boolean(99, w!("slide"), false) };
+        let give = rl(1.0) / (hz * hz * 4.0 * PI * PI);
+        let mut s = Spring { hz, sag: push.mul(give), damp: clamp(a.num(99, w!("damping"), rl(0.2)), rl(0.0), rl(0.99)), radius: a.num(99, w!("radius"), rl(0.05)), bend: clamp(a.num(99, w!("bend"), rl(60.0)), rl(0.1), rl(180.0)) * PI / 180.0, slide: a.boolean(99, w!("slide"), false) };
         let mut every = a.num(99, w!("loop"), rl(0.0));
         let (bones, avoid) = (items_or(a.get(1, w!("bones"))), items_or(a.get(99, w!("avoid"))));
         if bones.is_empty() || self.depth > 0 || !(push.len() + s.radius + every).is_finite() {
-            return Err(st("jiggle: name the bones that swing, in a statement of its own: p = jiggle(p, [\"tail\"], stiffness=3, damping=0.2)"));
+            return Err(t!("jiggle: name the bones that swing, in a statement of its own: p = jiggle(p, [\"tail\"], stiffness=3, damping=0.2)").text());
         }
         let (time, line, clip) = (self.time, self.line, self.clip);
         // In a clip that repeats, the swing does too.
@@ -2673,6 +2790,8 @@ impl Interp {
                 self.again = 0;
                 if let Ok(Value::Rig(r)) = &mut got {
                     if r.bones.len() == now.bones.len() {
+                        // The wind of that moment, which may change with t.
+                        s.sag = self.push.mul(give);
                         let w = self.swings.at_mut(i);
                         s.swing(r, w, if w.step == 0 { rl(0.0) } else { h }, k == 0, false);
                     }
@@ -2683,18 +2802,19 @@ impl Interp {
             self.vars = keep;
         }
         // The rest of the way is one shorter step.
+        s.sag = push.mul(give);
         s.swing(now, self.swings.at_mut(i), fmax(t - h * last.minus(1).f64(), rl(0.0)), false, true);
         Ok(v)
     }
 
     /// The pose that this statement gives jiggle() at the time set now.
-    #[inline(never)]
     fn pose_then(&mut self) -> Result<Value, String> {
         let done = std::mem::take(&mut self.done);
         let keep = std::mem::replace(&mut self.keep, false);
         self.again = 1;
         let mut r = Ok(Value::None);
         for (i, (name, e)) in done.iter().enumerate() {
+            calm();
             if i.plus(1) == done.len() {
                 self.again = 2;
             }
@@ -2711,14 +2831,13 @@ impl Interp {
                 self.err_at = None;
                 Ok(v)
             }
-            None => r.and(Err(st("jiggle: call it as p = jiggle(p, ...)"))),
+            None => r.and(Err(t!("jiggle: call it as p = jiggle(p, ...)").text())),
         }
     }
 
     /// Makes `v`, a skeleton, what call `k` gives.
-    #[inline(never)]
     fn rig_do(&mut self, k: usize, v: &mut Value, a: &Args) -> Result<(), String> {
-        let name = &a.fname;
+        let name = a.fname;
         let r = match v {
             Value::Rig(r) => r,
             _ => return Err(bad_arg(name, "rig", "a skeleton: p = pose(rig, ...), then part | bind(p)", "")),
@@ -2761,20 +2880,19 @@ impl Interp {
             }
             let d = r.reach(i, p).unwrap_or(rl(f64::INFINITY));
             if !d.is_finite() {
-                return Err(cat!("reach: takes a pose, a bone with two above it (foot_l has shin_l and thigh_l) and a point, not '", r.name(i), '\''));
+                return Err(cat!(t!("reach: takes a pose, a bone with two above it (foot_l has shin_l and thigh_l) and a point, not '"), r.name(i), '\''));
             }
             if d > rl(1e-6) {
-                self.note(cat!(w!("reach: "), r.name(i), w!(" is "), Fixed(d, 3), " short of its target"));
+                self.note(cat!(w!("reach: "), r.name(i), w!(" is "), Fixed(d, 3), t!(" short of its target")));
             }
         }
         match r.settle() {
-            Some(i) => Err(cat!("skeleton: bone '", r.name(i), "' has no length: its head and tail must differ")),
+            Some(i) => Err(cat!("skeleton: bone '", r.name(i), t!("' has no length: its head and tail must differ"))),
             None => Ok(()),
         }
     }
 
     /// skeleton(bones, size=1, add=[...], NAME=(x, y, z)): fills `r`.
-    #[inline(never)]
     fn skeleton(&mut self, r: &mut Rig, a: &Args) -> Result<(), String> {
         // One below 0 gives the bones no length, which is an error.
         let size = fmax(a.num(1, w!("size"), rl(1.0)), rl(0.0));
@@ -2800,12 +2918,13 @@ impl Interp {
         }
         for (w, _, v) in &a.kw {
             if !among(w, " bones size add names root ") {
-                set_bone(r, &a.fname, w, v)?;
+                set_bone(r, a.fname, w, v)?;
             }
         }
         if root {
             // The bone `root` moves no vertex.
             for b in r.bones.iter_mut().skip(1) {
+                calm();
                 b.up = if b.up == rig::ROOT { 0 } else { b.up };
             }
             r.get_mut(0).on = false;
@@ -2813,7 +2932,7 @@ impl Interp {
         r.like = a.choice(99, w!("names"), 0, "bob humanoid mixamo unreal");
         a.used.set(!0);
         if !ok || r.bones.is_empty() || r.bones.len() > rig::MOST {
-            return Err(cat!("skeleton: takes biped, bird, quadruped or 1 to ", rig::MOST, " bones [(name, head, tail, parent), ...]"));
+            return Err(cat!(t!("skeleton: takes biped, bird, quadruped or 1 to "), rig::MOST, t!(" bones [(name, head, tail, parent), ...]")));
         }
         Ok(())
     }
@@ -2821,7 +2940,7 @@ impl Interp {
     /// The value of an expression that comes with Bob.
     #[inline(never)]
     fn eval_text(&mut self, s: &str) -> Result<Value, String> {
-        match parse(s)?.first() {
+        match self.parsed(s, &Vec::new())?.first() {
             Some(Stmt::Expr(e, _)) => {
                 let keep = std::mem::replace(&mut self.keep, false);
                 let v = self.eval(e);
@@ -2848,15 +2967,16 @@ impl Interp {
         let mut from = Vec::new();
         let (stuck, lost) = crate::decimate::decimate(m, ratio, n, &mut from)?;
         if stuck {
-            self.note(st("decimate stopped early to keep the part whole"));
+            self.note(t!("decimate stopped early to keep the part whole").text());
         }
         if lost {
-            self.note(st("decimate changed the shape: use more faces"));
+            self.note(t!("decimate changed the shape: use more faces").text());
         }
         if let Some(b) = &b {
             rig::rebind(m, b, &from);
         }
         discard(from);
+        discard(b);
         Ok(())
     }
 
@@ -2871,15 +2991,34 @@ impl Interp {
         Ok(out)
     }
 
+    /// A key for the rest shape `m` with the skeleton `v`, and which of `binds` has its weights, or usize::MAX.
+    #[inline(never)]
+    fn rest_of(&self, m: &Mesh, v: &Value) -> (u64, usize) {
+        let mut key = rig::key(v, rig::mark(&m.verts, 0), false);
+        for f in &m.faces {
+            for i in f {
+                calm();
+                key = (key ^ *i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            key = key ^ (key >> 29);
+        }
+        let mut i = 0;
+        while i < self.binds.len() && self.binds.at(i).key != key {
+            i = i.up();
+        }
+        (key, if i < self.binds.len() { i } else { usize::MAX })
+    }
+
     #[inline(never)]
     fn bend(&mut self, m: &mut Mesh, v: Value, a: &Args) -> Result<(), String> {
         let mut v = v;
         let r = match &mut v {
             Value::Rig(r) if !m.faces.is_empty() => r,
-            _ => return Err(st("bind: needs a part that is not empty and a skeleton: part | bind(pose(rig, ...))")),
+            _ => return Err(t!("bind: needs a part that is not empty and a skeleton: part | bind(pose(rig, ...))").text()),
         };
         if let Some(only) = a.get(2, w!("bones")) {
             for b in r.bones.iter_mut() {
+                calm();
                 b.on = false;
             }
             for w in if items(only).is_empty() { std::slice::from_ref(only) } else { items(only) } {
@@ -2887,37 +3026,25 @@ impl Interp {
                 r.get_mut(i).on = true;
             }
         }
-        // A face that needs a point in its middle to be cut into triangles gets it here, with weights.
-        let (vs, ts) = m.tri_mesh();
-        if vs.len() > m.verts.len() {
-            m.verts = vs;
-            m.faces.clear();
-            for t in &ts {
-                m.tri(t[0], t[1], t[2]);
-            }
-        }
-        discard(ts);
-        m.hold();
         // Weights depend on the rest shape alone: the next frame takes them from here.
-        let mut key = rig::key(&v, rig::mark(&m.verts, 0), false);
-        for f in &m.faces {
-            for i in f {
-                key = (key ^ *i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let (mut key, mut old) = self.rest_of(m, &v);
+        if old == usize::MAX {
+            // A face that needs a point in its middle to be cut into triangles gets it here, with weights.
+            let (vs, ts) = m.tri_mesh();
+            if vs.len() > m.verts.len() {
+                m.verts = vs;
+                m.faces.clear();
+                for t in &ts {
+                    m.tri(t[0], t[1], t[2]);
+                }
+                (key, old) = self.rest_of(m, &v);
             }
-            key = key ^ (key >> 29);
+            discard(ts);
         }
-        let mut rest = Arc::new(Vec::new());
-        for b in &self.binds {
-            if b.key == key {
-                rest = b.rest.clone();
-            }
-        }
-        let new = rest.is_empty();
-        if new {
-            rest = Arc::new(rig_of(&v).map_or(Vec::new(), |r| rig::weights(m, r)));
-        }
+        m.hold();
+        let rest = if old < usize::MAX { self.binds.at(old).rest.clone() } else { Arc::new(rig_of(&v).map_or(Vec::new(), |r| rig::weights(m, r))) };
         let b = rig::bend(m, key, rest, v);
-        if new {
+        if old == usize::MAX {
             self.binds.truncate(63);
             self.binds.put(b);
         }
@@ -2926,12 +3053,12 @@ impl Interp {
 
     fn op(&mut self, name: &str, a: &mut Args) -> Result<Value, String> {
         if self.inst && matches!(a.pos.first(), Some(Value::Num(_))) {
-            return Err(cat!(name, ": inst() makes the parts and gives their count; apply ", name, " to the part inside: inst(part | ", name, "(...), at=...)"));
+            return Err(cat!(name, t!(": inst() makes the parts and gives their count; apply "), name, t!(" to the part inside: inst(part | "), name, "(...), at=...)"));
         }
         if let Some(m) = self.part_op(name, a)? {
             return Ok(mesh_val(m));
         }
-        let k = which(name, "add union cut subtract difference intersect pivot smooth flat units unit group join inst instance del remove section clearance volume bbox print light lamp sun camera world sky render settings ground floor photo");
+        let k = which(name, "add union cut subtract difference intersect pivot smooth flat units unit group join inst instance del remove section clearance volume bbox print light lamp sun camera world sky render settings ground floor photo snow rain fog wind");
         // All but the booleans and join() may change more than a part.
         self.timed = self.timed || k > 5 && k != 12;
         match k {
@@ -2946,7 +3073,7 @@ impl Interp {
                 // A part has one material: say when the tool's is dropped.
                 let (tm, rm) = (&tool.mat.name, &r.mat.name);
                 if !w!("default").is(tm) && !is(tm, rm) {
-                    self.note(cat!(w!("add: mat \""), tm, "\" lost, the union keeps \"", rm, '"'));
+                    self.note(cat!(w!("add: mat \""), tm, t!("\" lost, the union keeps \""), rm, '"'));
                 }
                 // A one-piece tool that missed the part is a common slip: say which and where. A
                 // tool in several pieces (at= a list) is a scatter, left alone. A later add that
@@ -2981,7 +3108,7 @@ impl Interp {
                 }
                 discard(ts);
                 if !hit {
-                    self.note(cat!("cut misses the part"));
+                    self.note(cat!(t!("cut misses the part")));
                 }
                 Ok(mesh_val(base))
             }
@@ -2994,14 +3121,14 @@ impl Interp {
                 if a.pos.is_empty() || !matches!(a.pos[0], Value::Mesh(_)) {
                     let v = match a.get(0, w!("pivot")) {
                         Some(v) => v,
-                        None => return Err(st("pivot: give origin, center or base (or part | pivot(origin|center|base|(x, y, z)))")),
+                        None => return Err(t!("pivot: give origin, center or base (or part | pivot(origin|center|base|(x, y, z)))").text()),
                     };
                     match v {
                         Value::Str(s) | Value::Sym(s) => {
                             self.scene.pivot_default = pivot_mode(s.as_str())?;
                             return Ok(Value::None);
                         }
-                        _ => return Err(st("pivot: a point pivot applies to one part: part | pivot((x, y, z))")),
+                        _ => return Err(t!("pivot: a point pivot applies to one part: part | pivot((x, y, z))").text()),
                     }
                 }
                 let mut m = a.base(w!("part"))?;
@@ -3013,9 +3140,9 @@ impl Interp {
                         Some(p) => {
                             m.pivot = Some(Box::new(Pivot { mode: 1, at: p }));
                         }
-                        None => return Err(st("pivot: expected origin, center, base or (x, y, z)")),
+                        None => return Err(t!("pivot: expected origin, center, base or (x, y, z)").text()),
                     },
-                    None => return Err(st("pivot: expected origin, center, base or (x, y, z)")),
+                    None => return Err(t!("pivot: expected origin, center, base or (x, y, z)").text()),
                 };
                 Ok(mesh_val(m))
             }
@@ -3040,7 +3167,7 @@ impl Interp {
             /* units unit */ 9 | 10 => {
                 let u = a.word(0, w!("unit"), "m");
                 if !among(lower(u.trim()).as_str(), UNITS) {
-                    return Err(cat!("units: unknown unit '", u, "' (valid: m, cm, mm, um, in, ft)"));
+                    return Err(cat!(t!("units: unknown unit '"), u, t!("' (valid: m, cm, mm, um, in, ft)")));
                 }
                 self.scene.units = u;
                 Ok(Value::None)
@@ -3063,7 +3190,7 @@ impl Interp {
                     }
                 }
                 if g.is_empty() || self.scene.tags.len() == n {
-                    return Err(st("group: needs a path and a list of parts made earlier, in quotes: group(\"house/door\", [\"door\"], pivot=(x,y,z))"));
+                    return Err(t!("group: needs a path and a list of parts made earlier, in quotes: group(\"house/door\", [\"door\"], pivot=(x,y,z))").text());
                 }
                 if a.get(2, w!("pivot")).is_some() {
                     self.scene.tags.put((String::new(), g, a.vec3(2, w!("pivot"), V3::zero())));
@@ -3073,19 +3200,19 @@ impl Interp {
             /* join */ 12 => {
                 // Meshes kept as they are, without a boolean (the first one's look).
                 let mut r = Mesh::new();
-                for v in &a.pos {
+                for v in a.pos.iter_mut() {
                     gather(v, &mut r);
                 }
                 a.npos.set(a.pos.len());
                 if r.verts.is_empty() {
-                    return Err(st("join: takes parts or lists of parts"));
+                    return Err(t!("join: takes parts or lists of parts").text());
                 }
                 Ok(mesh_val(r))
             }
             /* inst instance */ 13 | 14 => {
                 // Copies of a part as parts NAME_0, NAME_1, ... (NAME from name= or the part's own name).
                 let mut p = a.base(w!("part"))?;
-                let at = match a.get(1, w!("at")).and_then(placements) { Some(x) if !x.is_empty() => x, _ => return Err(bad_at(&a.fname)) };
+                let at = match a.get(1, w!("at")).and_then(placements) { Some(x) if !x.is_empty() => x, _ => return Err(bad_at(a.fname)) };
                 let n = at.len();
                 let each = |v: Option<&Value>, d: V3| -> Option<Vec<V3>> {
                     let xs = match v {
@@ -3099,7 +3226,7 @@ impl Interp {
                 let flat = matches!(a.get(3, w!("scale")), Some(Value::List(xs)) if xs.len() == 3 && xs.iter().all(|x| matches!(x, Value::Num(_))));
                 let (rot, sc) = match (each(a.get(2, w!("rot")), V3::zero()), each(a.get(3, w!("scale")), V3::splat(rl(1.0)))) {
                     (Some(r), Some(s)) if s.iter().all(|s| s.x.min(s.y).min(s.z) > rl(1e-9)) && !(flat && n == 3 && (s.at(0).x != s.at(0).y || s.at(0).y != s.at(0).z)) => (r, s),
-                    _ => return Err(st("inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies write scale=[(sx, sy, sz)] or [(s, s, s), ...])")),
+                    _ => return Err(t!("inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies write scale=[(sx, sy, sz)] or [(s, s, s), ...])").text()),
                 };
                 let base = a.word(99, w!("name"), &a.word(99, w!("_n"), "inst"));
                 if p.smooth == rl(0.0) {
@@ -3129,7 +3256,7 @@ impl Interp {
                     let s = *sc.at(i);
                     let t = Mat::translate(*at.at(i)).mul(&Mat::euler_deg(*rot.at(i))).mul(&Mat::scale(s));
                     let placement = if bake && stretch(s) { None } else {
-                        group.map(|id| GlbPlacement { group: id, source: source.clone(), transform: t })
+                        group.map(|id| Box::new(GlbPlacement { group: id, source: source.clone(), transform: t }))
                     };
                     let mut copy = source.transformed(&t);
                     copy.mat.turn(&Mat::euler_deg(*rot.at(i)));
@@ -3138,6 +3265,7 @@ impl Interp {
                 }
                 discard(source);
                 self.inst = true;
+                discard(sc);
                 Ok(Value::Num(rl(n.f64())))
             }
             /* del remove */ 15 | 16 => {
@@ -3152,6 +3280,7 @@ impl Interp {
                         break;
                     }
                 }
+                discard(n);
                 Ok(Value::None)
             }
             /* section */ 17 => {
@@ -3165,7 +3294,7 @@ impl Interp {
             /* clearance */ 18 => {
                 let m1 = a.base(w!("a"))?;
                 let m2 = a.mesh(1, w!("b"))?;
-                let d = clearance(&m1, &m2, rl(1e300), rl(0.0));
+                let d = part_clearance(&m1, &m2);
                 discard(m1);
                 discard(m2);
                 self.scene.log.put(cat!(w!("clearance: "), Fixed(d, 4)));
@@ -3197,12 +3326,12 @@ impl Interp {
                 let (sz, sz2) = match a.kw(w!("size")) {
                     Some(Value::List(xs)) if xs.len() == 2 => match (&xs[0], &xs[1]) {
                         (Value::Num(w), Value::Num(h)) => (*w, *h),
-                        _ => return Err(st("light: size= is a number or (w, h)")),
+                        _ => return Err(t!("light: size= is a number or (w, h)").text()),
                     },
                     _ => (a.num(99, w!("size"), rl(1.0)), rl(0.0)),
                 };
                 let ats = match a.kw(w!("at")) {
-                    Some(v) => match placements(v) { Some(x) if !x.is_empty() => x, _ => return Err(bad_at(&a.fname)) },
+                    Some(v) => match placements(v) { Some(x) if !x.is_empty() => x, _ => return Err(bad_at(a.fname)) },
                     None => vec![vf(3.0, -3.0, 5.0)],
                 };
                 let (dir, color, radius, angle, blend) = (a.vec3(99, w!("dir"), vf(-0.3, 0.4, -1.0)).norm(), a.col(99, w!("color"), vf(1.0, 1.0, 1.0)), a.num(99, w!("radius"), if w!("sun").is(&kind) { rl(0.5) } else { rl(0.1) }), a.num(99, w!("angle"), rl(45.0)), a.num(99, w!("blend"), rl(0.15)));
@@ -3212,6 +3341,7 @@ impl Interp {
                     let dir = match look { Some(tv) => tv.sub(pos).norm(), None => dir };
                     self.scene.lights.put(Light { kind: st(&kind), pos, dir, color, power, radius, angle, blend, size: sz, size2: sz2 });
                 }
+                discard(look);
                 Ok(Value::None)
             }
             /* sun */ 24 => {
@@ -3316,6 +3446,31 @@ impl Interp {
                 r.transparent = a.boolean(99, w!("transparent"), r.transparent);
                 Ok(Value::None)
             }
+            /* snow rain fog wind */ k if k > 32 && k < 37 => {
+                // What fog there is in a metre, whatever the units are.
+                let unit = crate::export::unit_mm(&self.scene.units) * 0.001;
+                let (r, w) = (&mut self.scene.air, &mut self.scene.world);
+                (r.t, r.fps) = (self.time[0] / self.time[2], self.time[2]);
+                // A number is a wind along x.
+                let (at, name) = if k == 36 { (0, w!("speed")) } else { (99, w!("wind")) };
+                r.wind = if let Some(Value::Num(x)) = a.get(at, name) { v3(*x, rl(0.0), rl(0.0)) } else { a.vec3(at, name, r.wind) };
+                if k < 36 {
+                    let much = a.num(0, w!("amount"), rl(if k == 35 { 0.02 } else { 1.0 }));
+                    r.lit = true;
+                    if k == 35 {
+                        w.fog = much * unit;
+                        w.fog_height = a.num(1, w!("height"), w.fog_height);
+                    } else {
+                        (r.much, r.rain) = (much, k == 34);
+                        r.size = a.num(1, w!("size"), r.size);
+                        r.wet = if r.rain { a.num(99, w!("wet"), rl(0.8)) } else { rl(0.0) };
+                        w.fog = a.num(99, w!("fog"), if w.fog == rl(0.0) { much * 0.008 } else { w.fog / unit }) * unit;
+                        r.low = a.num(99, w!("drift"), if r.rain { rl(0.0) } else { much * 0.015 * fmin(r.wind.len(), rl(10.0)) }) * unit;
+                    }
+                }
+                r.gust = a.num(99, w!("gust"), r.gust);
+                Ok(Value::None)
+            }
             /* ground floor */ 30 | 31 => {
                 let mut gm = self.scene.render.ground_mat.clone();
                 apply_material(&mut gm, &a, 0, &mut self.scene.tex)?;
@@ -3324,10 +3479,10 @@ impl Interp {
                 r.ground_mat = gm;
                 Ok(Value::None)
             }
-            _ => Err(cat!("unknown function '", name, '\'', match closest(name, &spec_names(), "; did you mean '", "'?") {
-                _ if w!("hole").is(name) => st("; use cut(cyl(r, h))"),
-                _ if w!("rounded_box").is(name) => st("; use box(...) | fillet(all, r)"),
-                h if h.is_empty() => st(" (see `bob spec`)"),
+            _ => Err(cat!(t!("unknown function '"), name, '\'', match closest(name, &spec_names(), "; did you mean '", "'?") {
+                _ if w!("hole").is(name) => t!("; use cut(cyl(r, h))").text(),
+                _ if w!("rounded_box").is(name) => t!("; use box(...) | fillet(all, r)").text(),
+                h if h.is_empty() => t!(" (see `bob spec`)").text(),
                 h => h,
             })),
         }
@@ -3335,8 +3490,8 @@ impl Interp {
 
     /// The operations that take a part first and give back a changed part.
     /// An operation on the mesh in the first argument; None if `name` is not one.
-    fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<Mesh>, String> {
-        let k: u8 = match which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod") {
+    fn part_op(&mut self, name: &str, a: &mut Args) -> Result<Option<BoxMesh>, String> {
+        let k: u8 = match which(name, "move translate rot rotate scale mirror remesh array radial bevel chamfer fillet shell solidify hollow inset offset subsurf subdivide align align_z0 on mat material color shader deform bisect decimate lod fur hair") {
             /* move translate */ 0 | 1 => 0,
             /* rot rotate */ 2 | 3 => 1,
             /* scale */ 4 => 2,
@@ -3360,6 +3515,7 @@ impl Interp {
             /* deform */ 26 => 18,
             /* bisect */ 27 => 19,
             /* decimate lod */ 28 | 29 => 22,
+            /* fur hair */ 30 | 31 => 23,
             _ => return Ok(None),
         };
         let mut m = a.base(w!("part"))?;
@@ -3383,7 +3539,7 @@ impl Interp {
                 // One number, by position, is for all three.
                 let s = if a.pos.len() == 2 && a.kw.is_empty() { a.vec3(1, w!("sx"), V3::zero()) } else { a.xyz([w!("sx"), w!("sy"), w!("sz")], rl(1.0)) };
                 if !(s.x.is_finite() && s.y.is_finite() && s.z.is_finite()) || s.x == rl(0.0) || s.y == rl(0.0) || s.z == rl(0.0) {
-                    return Err(st("scale: factors must be finite and non-zero"));
+                    return Err(t!("scale: factors must be finite and non-zero").text());
                 }
                 m.transform(&Mat::scale(s));
                 m
@@ -3419,10 +3575,10 @@ impl Interp {
                 let sel = match a.get(1, w!("edges")) {
                     None => w!("all").text(),
                     Some(Value::Str(s)) | Some(Value::Sym(s)) => st(s),
-                    Some(_) => return Err(cat!(f, ": the edges come first, then the width: ", f, w!("(all, 0.1)"))),
+                    Some(_) => return Err(cat!(f, t!(": the edges come first, then the width: "), f, w!("(all, 0.1)"))),
                 };
                 if !matches!(sel.as_str(), "vertical" | "horizontal" | "top_rim" | "top" | "bottom_rim" | "bottom" | "outer_rim" | "rims" | "rim" | "sharp" | "all" | "convex" | "concave") {
-                    return Err(cat!(f, ": unknown edge selector '", sel, "' (vertical horizontal top_rim bottom_rim outer_rim rim sharp convex concave all)"));
+                    return Err(cat!(f, t!(": unknown edge selector '"), sel, t!("' (vertical horizontal top_rim bottom_rim outer_rim rim sharp convex concave all)")));
                 }
                 let w = a.num(2, w!("w"), rl(0.1));
                 let segs = count_of(a, 3, w!("segs"), if k == 7 { rl(4.0) } else { rl(1.0) }, 1.0, 64.0)?;
@@ -3433,7 +3589,7 @@ impl Interp {
                 m = ops::bevel(&m, &sel, w, segs);
                 discard(sel);
                 if n == m.verts.len() {
-                    self.note(cat!(f, " changed nothing: no such edges (rims face z), or no width"));
+                    self.note(cat!(f, t!(" changed nothing: no such edges (rims face z), or no width")));
                 }
                 m
             }
@@ -3441,7 +3597,7 @@ impl Interp {
                 let t = a.num(1, w!("t"), rl(0.1));
                 // Sculta's solidify(t, offset=-1, open_top=false): only walls inside (-1) are made.
                 if k == 9 && a.num(2, w!("offset"), rl(-1.0)) != rl(-1.0) {
-                    return Err(st("solidify: only offset=-1 (walls inside the surface) is supported"));
+                    return Err(t!("solidify: only offset=-1 (walls inside the surface) is supported").text());
                 }
                 let open = a.boolean(if k == 9 { 3 } else { 2 }, w!("open_top"), k == 8);
                 // A wall thicker than the solid has room for folds the inner
@@ -3451,7 +3607,7 @@ impl Interp {
                 match ops::shell(&m, t, open) {
                     Some(r) if !is_watertight(&m) || is_watertight(&r) => r,
                     _ => {
-                        self.note(cat!(name, w!(": thickness "), fmt_num(t), " is more than the walls have room for (the inner surface folds through itself); part left solid"));
+                        self.note(cat!(name, w!(": thickness "), fmt_num(t), t!(" is more than the walls have room for (the inner surface folds through itself); part left solid")));
                         return Ok(Some(m));
                     }
                 }
@@ -3466,7 +3622,7 @@ impl Interp {
                 let t = a.num(1, w!("t"), rl(0.1));
                 let (r, ok) = ops::offset_inward(&m, -t);
                 if !ok {
-                    self.note(cat!(w!("offset: "), fmt_num(t), " is more than the part has room for: faces turn inside out"));
+                    self.note(cat!(w!("offset: "), fmt_num(t), t!(" is more than the part has room for: faces turn inside out")));
                 }
                 r
             }
@@ -3489,17 +3645,18 @@ impl Interp {
             14 => {
                 let base = a.mesh(1, w!("base"))?;
                 let (_, hi) = base.bbox();
+                discard(base);
                 ops::align(&m, 2, 0, hi.z)
             }
             15 => {
                 if !apply_material(&mut m.mat, &a, 1, &mut self.scene.tex)? {
-                    self.note(cat!(w!("mat(\""), m.mat.name, "\") is no preset, so it looks plain; give color= etc. (see `bob spec materials`)"));
+                    self.note(cat!(w!("mat(\""), m.mat.name, t!("\") is no preset, so it looks plain; give color= etc. (see `bob spec materials`)")));
                 }
                 // Sculta's faces= paints only some faces; Bob has one material a part.
                 // Which picture has which number depends on what came before.
                 self.timed = self.timed || m.mat.ti != [0; 5];
                 if a.kw(w!("faces")).is_some() {
-                    self.note(cat!("mat(faces=) is not supported: the material covers the whole part"));
+                    self.note(cat!(t!("mat(faces=) is not supported: the material covers the whole part")));
                 }
                 m
             }
@@ -3520,6 +3677,10 @@ impl Interp {
                 self.decimate(&mut m, a)?;
                 m
             }
+            23 => {
+                fur(&mut m.mat, a);
+                m
+            }
             21 => ops::remesh(&m, a.num(1, w!("voxel_size"), rl(0.0)), &mut self.scene.warn)?,
             18 => {
                 // Sculta's deform(mode, ...): bend, twist and taper take axis and angle or factor,
@@ -3530,15 +3691,15 @@ impl Interp {
                     /* taper */ 2 => 2,
                     /* lattice */ 3 => 4,
                     /* curve */ 4 => 5,
-                    _ => return Err(st("deform: mode must be bend, twist, taper, lattice or curve")),
+                    _ => return Err(t!("deform: mode must be bend, twist, taper, lattice or curve").text()),
                 };
                 if md == 5 {
                     if m.faces.is_empty() {
-                        return Err(st("deform: needs a part"));
+                        return Err(t!("deform: needs a part").text());
                     }
                     let path = match a.get(2, w!("path")).and_then(to_pts3) {
                         Some(x) => x,
-                        None => return Err(st("deform('curve') path must be [(x, y, z), ...]")),
+                        None => return Err(t!("deform('curve') path must be [(x, y, z), ...]").text()),
                     };
                     let ax = a.axis(3, 2);
                     let n = count_of(a, 99, w!("subdivs"), rl(0.0), 0.0, 24.0)?;
@@ -3546,7 +3707,7 @@ impl Interp {
                 } else {
                     let pts = if md > 2 { a.get(2, w!("corners")).and_then(to_pts3).unwrap_or(Vec::new()) } else { Vec::new() };
                     if (md > 2 && pts.len() != 8) || m.faces.is_empty() {
-                        return Err(st("deform: needs a part, and for lattice corners= of 8 points in (x,y,z) bit order"));
+                        return Err(t!("deform: needs a part, and for lattice corners= of 8 points in (x,y,z) bit order").text());
                     }
                     let ax = if md > 2 { 2 } else { a.axis(2, 2) };
                     let (ang, k, n) = if md < 3 { (a.num(3, w!("angle"), rl(45.0)), a.num(3, w!("factor"), rl(0.5)), count_of(a, 99, w!("subdivs"), rl(0.0), 0.0, 24.0)?) } else { (rl(0.0), rl(0.0), 0) };
@@ -3563,15 +3724,15 @@ impl Interp {
                 };
                 let len = n.len();
                 if !(len > rl(0.0)) || !len.is_finite() {
-                    return Err(st("bisect: expected a nonzero normal"));
+                    return Err(t!("bisect: expected a nonzero normal").text());
                 }
                 let w = a.num(2, w!("offset"), rl(0.0));
                 let flip = a.num(3, w!("clear_inner"), rl(0.0)) != rl(0.0);
                 let sign = if flip { rl(-1.0) } else { rl(1.0) };
                 match bisect(&m, n.mul(sign / len), sign * w) {
-                    Some(o) if o.faces.is_empty() => return Err(st("bisect: empty result")),
+                    Some(o) if o.faces.is_empty() => return Err(t!("bisect: empty result").text()),
                     Some(o) => o,
-                    None => return Err(st("bisect: could not close the cut")),
+                    None => return Err(t!("bisect: could not close the cut").text()),
                 }
             }
             _ => m,
@@ -3579,15 +3740,15 @@ impl Interp {
     }
 
     /// The tool of add/intersect, placed at every point of at=.
-    fn tool(&mut self, a: &Args) -> Result<Mesh, String> {
+    fn tool(&mut self, a: &Args) -> Result<BoxMesh, String> {
         Ok(union_all(self.tools(a)?))
     }
 
     /// Each part of a list of tools, placed at every point of at=.
     #[inline(never)]
-    fn tools(&mut self, a: &Args) -> Result<Vec<Mesh>, String> {
+    fn tools(&mut self, a: &Args) -> Result<Vec<BoxMesh>, String> {
         let ps = match a.kw(w!("at")) {
-            Some(v) => match placements(v) { Some(x) => x, None => return Err(bad_at(&a.fname)) },
+            Some(v) => match placements(v) { Some(x) => x, None => return Err(bad_at(a.fname)) },
             None => vec![V3::zero()],
         };
         // cut(b, c) takes both, like cut([b, c]).
@@ -3606,6 +3767,7 @@ impl Interp {
             }
             discard(xs);
         }
+        discard(ps);
         Ok(o)
     }
 }
@@ -3657,7 +3819,6 @@ fn word(v: &Value) -> &str {
 
 /// Adds the bone (name, head, tail, parent) to a skeleton or, with `other`, the `x_r` across from an
 /// `x_l`, which a bone listed later may replace. A head that is no point is the parent's tail.
-#[inline(never)]
 fn grow(r: &mut Rig, x: &[Value], size: Real, other: bool) -> Result<(), String> {
     let (n, u) = (x.first().map_or("", word), x.get(3).map_or("", word));
     if other && !n.ends_with("_l") {
@@ -3687,7 +3848,7 @@ fn grow(r: &mut Rig, x: &[Value], size: Real, other: bool) -> Result<(), String>
             return Ok(());
         }
     }
-    Err(cat!("skeleton: bone '", n, "' is not (name, head, tail, parent) with a name of its own, two points and a parent listed before it"))
+    Err(cat!("skeleton: bone '", n, t!("' is not (name, head, tail, parent) with a name of its own, two points and a parent listed before it")))
 }
 
 /// One NAME=VALUE of pose(): a turn, degrees toward the front or about (x, y, z); move= shifts the
@@ -3716,6 +3877,7 @@ fn set_bone(r: &mut Rig, fname: &str, w: &str, v: &Value) -> Result<(), String> 
     Ok(())
 }
 
+#[inline(never)]
 fn v3val(p: V3) -> Value {
     Value::List(vec![Value::Num(p.x), Value::Num(p.y), Value::Num(p.z)])
 }
@@ -3759,6 +3921,31 @@ fn crease_of(x: Real) -> Real {
     if x > rl(0.0) { x } else { rl(-1.0) }
 }
 
+/// Puts a coat on the part with the look `m`.
+#[inline(never)]
+fn fur(m: &mut Material, a: &Args) {
+    let lie = a.vec3(99, w!("lie"), vf(0.0, 0.0, -1.0)).norm();
+    let color = a.col(99, w!("color"), V3::splat(rl(-1.0)));
+    let mut c = Fur {
+        num: [0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 0.4].map(rl),
+        lie: crate::render::turned(lie, &m.axes(), &AXES),
+        color,
+        tip: a.col(99, w!("tip"), color),
+        mid: V3::zero(),
+        first: 0,
+    };
+    const NAMES: &[Word] = &[Word(pack("length")), Word(pack("density")), Word(pack("thick")), Word(pack("lift")), Word(pack("clump")), Word(pack("curl")), Word(pack("jitter"))];
+    let mut i = 0;
+    while i < 7 {
+        let name = *NAMES.at(i);
+        let x = a.num(i.plus(1), name, c.num[i % 7]);
+        let most = rl(if i > 2 { 1.0 } else if i == 1 { 20.0 } else { 1e6 });
+        c.num[i % 7] = if clamp(x, rl(0.0), most) == x { x } else { a.fail(bad_arg(a.fname, &name.text(), "0 to ", &cat!(most)), most) };
+        i = i.up();
+    }
+    m.set_fur(c);
+}
+
 /// Applies mat()'s arguments; false when a name that is no preset is all it gives.
 fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String>) -> Result<bool, String> {
     let mut preset_emit = false;
@@ -3785,7 +3972,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             }
             preset_emit = m.emissive.max_comp() > rl(0.0);
         }
-        Some(_) => return Err(bad_arg(&a.fname, "name", "a preset in quotes (or give color=)", if first == 0 { "; render(ground=false) hides the ground" } else { "" })),
+        Some(_) => return Err(bad_arg(a.fname, "name", "a preset in quotes (or give color=)", if first == 0 { "; render(ground=false) hides the ground" } else { "" })),
         None => {}
     }
     let sh = a.word(99, w!("shader"), "");
@@ -3795,7 +3982,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     }
     discard(sh);
     if let Some(c) = a.kw(w!("color")) {
-        let c3 = match colour(c) { Some(x) => x, None => return Err(st("mat: color must be (r,g,b) or \"#rrggbb\"")) };
+        let c3 = match colour(c) { Some(x) => x, None => return Err(t!("mat: color must be (r,g,b) or \"#rrggbb\"").text()) };
         // A patterned preset recoloured keeps its contrast: the second colour follows the first
         // (dark walnut grain stays darker than the wood, not the preset's light brown).
         let k = m.sk;
@@ -3804,8 +3991,8 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
             m.color2 = v3(m.color2.x * c3.x / fmax(o.x, rl(1e-3)), m.color2.y * c3.y / fmax(o.y, rl(1e-3)), m.color2.z * c3.z / fmax(o.z, rl(1e-3)));
         }
         m.color = c3;
-        // An emissive preset glows in the colour given with it.
-        if preset_emit {
+        // An emissive preset glows in the colour given with it. That of windows is the wall's.
+        if preset_emit && k != SH_WINDOWS {
             m.emissive = c3;
         }
         if let Value::List(xs) = c {
@@ -3861,7 +4048,8 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
         m.brush = if w!("spun").is(&b) { 1 } else if w!("sunburst").is(&b) { 2 } else { 0 };
     }
     discard(b);
-    m.snow = a.num(99, w!("plank"), m.snow);
+    m.snow = a.num(99, w!("grime"), a.num(99, w!("plank"), m.snow));
+    m.bump = a.num(99, w!("bay"), m.bump);
     m.vary = a.num(99, w!("vary"), m.vary);
     m.edge = a.col(99, w!("edge"), m.edge);
     m.sss = a.num(99, w!("subsurface"), m.sss);
@@ -3889,7 +4077,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
         m.set(None, Vec::new());
     }
     if m.uv().is_empty() && (m.ti[4] > 0 || (uv && a.kw(w!("uv")).is_some())) {
-        return Err(st("mat: normal_tex= and uv=true need a part with UVs: load an OBJ that has vt lines"));
+        return Err(t!("mat: normal_tex= and uv=true need a part with UVs: load an OBJ that has vt lines").text());
     }
     Ok(known || !a.kw.is_empty())
 }
@@ -3905,7 +4093,7 @@ fn tex_arg(a: &Args, name: Word, tex: &mut Vec<String>, old: u8) -> u8 {
         if i == tex.len() {
             tex.put(st(f));
         }
-        return i.plus(1).min(255) as u8;
+        return i.up().min(255) as u8;
     }
     old
 }
@@ -3938,6 +4126,7 @@ fn look(m: &mut Material, name: &str) -> bool {
         m.color2 = vf(0.42, 0.39, 0.35);
         m.shader_scale = rl(-9.0);
         m.bump = rl(0.3);
+        m.snow = rl(0.5);
     } else if w!("clay").within(&n) {
         m.roughness = rl(0.85);
         m.color = vf(0.5, 0.2, 0.11);
@@ -3957,7 +4146,7 @@ fn hue(name: &str, c: V3, known: bool) -> Option<V3> {
     let (mut out, mut k, mut hit) = (c, rl(1.0), false);
     let (mut from, mut to) = (0, 0);
     while to <= b.len() {
-        if to < b.len() && (*b.at(to)).is_ascii_lowercase() {
+        if to < b.len() && ((*b.at(to)).is_ascii_lowercase() || *b.at(to) >= 128) {
             to = to.plus(1);
             continue;
         }
@@ -4065,6 +4254,7 @@ fn preset(m: &mut Material, name: &str) -> bool {
         m.emissive = vf(1.0, 0.85, 0.62);
         m.emission_strength = rl(2.5);
         m.shader_scale = rl(-0.3);
+        m.snow = rl(0.3);
     } else if w!("emit").within(&n) || w!("neon").within(&n) || w!("lamp").within(&n) {
         m.emissive = m.color;
         m.emission_strength = rl(5.0);
@@ -4098,10 +4288,14 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
     }
     let (mut near, mut pairs) = (String::new(), 0usize);
     let few = ps.iter().filter(|p| sc.shown(&p.0)).count() <= 8;
+    let mut tris = Vec::new();
+    while tris.len() < ps.len() {
+        tris.put((Vec::new(), Vec::new()));
+    }
     let mut i = 0;
     while few && i < ps.len() {
         let (na, a) = ps.at(i);
-        let mut j = i.plus(1);
+        let mut j = i.up();
         while j < ps.len() {
             let (nb, b) = ps.at(j);
             let (al, ah) = a.bbox();
@@ -4112,11 +4306,17 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
                 && boxes_overlap(al, ah, bl, bh, t)
                 && a.verts.len().times(b.verts.len()) < 1000000
             {
-                let d = clearance(a, b, t, t * 1e-4);
+                // Each part is cut into triangles once.
+                for k in [i, j] {
+                    if tris.at(k).0.is_empty() {
+                        discard(std::mem::replace(tris.at_mut(k), ps.at(k).1.tri_mesh()));
+                    }
+                }
+                let d = clearance(tris.at(i), tris.at(j), t, t * 1e-4);
                 if d > t * 1e-4 && d < t && !any_inside(a, b) && !any_inside(b, a) {
                     pairs = pairs.up();
                     if pairs < 4 {
-                        put!(near, if pairs > 1 { ", \"" } else { "parts \"" }, na, w!("\" and \""), nb, "\" almost touch (gap ", Fixed(d, 4), ')');
+                        put!(near, if pairs > 1 { ", \"" } else { "parts \"" }, na, w!("\" and \""), nb, t!("\" almost touch (gap "), Fixed(d, 4), ')');
                     } else if pairs == 4 {
                         put!(near, " and more pairs");
                     }
@@ -4126,8 +4326,9 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
         }
         i = i.up();
     }
+    discard(tris);
     if pairs > 0 {
-        put!(near, "; join them with add() or move one");
+        put!(near, t!("; join them with add() or move one"));
         out.put(near);
     }
     out
@@ -4136,23 +4337,38 @@ pub fn warnings(sc: &Scene, mut out: Vec<String>) -> Vec<String> {
 /// Whether four faces, enough for a solid, have the corners of another one and face the same way.
 #[inline(never)]
 fn twice(m: &Mesh) -> bool {
-    let mut ks: Vec<u64> = room(m.faces.len());
+    let mut hs: Vec<u64> = room(m.verts.len());
+    for p in &m.verts {
+        hs.put(rig::mix(0, *p));
+    }
+    // The sums of the faces so far, each at the first free place from the one its top bits name.
+    let bits = 65u32.minus((m.faces.len() as u64).leading_zeros());
+    let mut set: Vec<u64> = filled(1usize.lsh(bits), 0);
+    let mut n = 0usize;
     for f in &m.faces {
-        let (mut h, mut j) = (0u64, f.len().minus(1));
-        for (i, v) in f.iter().enumerate() {
-            h = h.wrapping_add(rig::mix(rig::mix(0, *m.verts.at(*f.at(j) as usize)), *m.verts.at(*v as usize)));
-            j = i;
+        let (mut h, mut a) = (1u64, *hs.at(f.last().copied().unwrap_or(0) as usize));
+        for v in f {
+            let b = *hs.at(*v as usize);
+            let e = (a.rotate_left(21) ^ b).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            h = h.wrapping_add(e ^ e >> 32);
+            a = b;
         }
-        ks.put(h);
-    }
-    sort_keys(&mut ks);
-    let (mut n, mut i) = (0, 1);
-    while i < ks.len() && n < 4 {
-        if *ks.at(i) == *ks.at(i.minus(1)) {
-            n += 1;
+        let mut i = (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64u32.minus(bits) & 63)) as usize;
+        let mut tries = 0;
+        while tries < set.len() && *set.at(i) != 0 && *set.at(i) != h {
+            i = i.plus(1) & set.len().minus(1);
+            tries = tries.plus(1);
         }
-        i += 1;
+        if *set.at(i) == h {
+            n = n.plus(1);
+            if n == 4 {
+                break;
+            }
+        }
+        *set.at_mut(i) = h;
     }
+    discard(hs);
+    discard(set);
     n == 4
 }
 
@@ -4164,23 +4380,31 @@ fn any_inside(p: &Mesh, q: &Mesh) -> bool {
     p.verts.iter().any(|v| boxes_overlap(*v, *v, lo, hi, rl(0.0)) && g.inside(*v))
 }
 
+#[inline(never)]
+fn part_clearance(a: &Mesh, b: &Mesh) -> Real {
+    let (a, b) = (a.tri_mesh(), b.tri_mesh());
+    let d = clearance(&a, &b, rl(1e300), rl(0.0));
+    discard(a);
+    discard(b);
+    d
+}
+
 /// The smallest distance from a vertex of either mesh to a triangle of the other, or `cap`
 /// if none is smaller. It stops at the first one that is no more than `enough`.
-fn clearance(a: &Mesh, b: &Mesh, cap: Real, enough: Real) -> Real {
+fn clearance(a: &(Vec<V3>, Vec<[u32; 3]>), b: &(Vec<V3>, Vec<[u32; 3]>), cap: Real, enough: Real) -> Real {
     let mut best = cap;
     for (p, q) in [(a, b), (b, a)] {
         // The part of q within reach of p.
-        let (plo, phi) = p.bbox();
+        let (plo, phi) = extent(&p.0);
         let ts = tris_near(q, plo, phi, best * (1.0 + 1e-9));
-        let vs = p.tri_mesh().0;
         let mut boxes = room(ts.len());
         for (x, y, z) in &ts {
             boxes.put(crate::csg::tri_box(*x, *y, *z));
         }
         let mut grid = Grid::new(boxes);
         let mut near = Vec::new();
-        let (lo, hi) = q.bbox();
-        for v in &vs {
+        let (lo, hi) = extent(&q.0);
+        for v in &p.0 {
             // No triangle outside this box can be nearer.
             let mut r = best * (1.0 + 1e-9);
             if best == rl(1e300) && !ts.is_empty() {
@@ -4203,7 +4427,6 @@ fn clearance(a: &Mesh, b: &Mesh, cap: Real, enough: Real) -> Real {
             }
         }
         discard(ts);
-        discard(vs);
         discard(near);
         discard(grid);
     }
@@ -4284,7 +4507,7 @@ fn binop(op: u8, a: Value, b: Value) -> Result<Value, String> {
                 OP_GT => bool_num(x > y),
                 OP_LE => bool_num(x <= y),
                 OP_GE => bool_num(x >= y),
-                _ => return Err(cat!("unknown operator ", op_name(op))),
+                _ => return Err(cat!(t!("unknown operator "), op_name(op))),
             };
             Ok(Value::Num(r))
         }
@@ -4303,7 +4526,7 @@ fn binop(op: u8, a: Value, b: Value) -> Result<Value, String> {
             for v in x {
                 match v {
                     Value::Num(n) => out.put(Value::Num(if op == OP_MUL { n * s } else { n / s })),
-                    _ => return Err(st("vector arithmetic needs numbers")),
+                    _ => return Err(t!("vector arithmetic needs numbers").text()),
                 }
             }
             Ok(Value::List(out))
@@ -4331,9 +4554,51 @@ fn bool_num(b: bool) -> Real {
 /// Anything further out has no real result; clamping it silently hid typos.
 fn unit_arg(name: &str, x: Real) -> Result<Real, String> {
     if !(x.abs() <= rl(1.0 + 1e-9)) {
-        return Err(cat!(name, ": argument must be between -1 and 1"));
+        return Err(cat!(name, t!(": argument must be between -1 and 1")));
     }
     Ok(clamp(x, rl(-1.0), rl(1.0)))
+}
+
+/// `segs` + 1 points, evenly spaced in the parameter, on the NURBS curve of the control points
+/// `c` with weights `w` (all positive). Its knots are uniform and clamped, so it starts at the
+/// first point and ends at the last. `degree` is from 1 to one less than the number of points.
+#[inline(never)]
+fn nurbs(c: &Vec<V3>, w: &Vec<Real>, degree: usize, segs: usize) -> Vec<V3> {
+    // The knots are 0 (degree + 1 times), 1, 2, ..., spans (degree + 1 times).
+    let spans = c.len().minus(degree);
+    let knot = |i: usize| clamp(rl(i.f64()) - degree.f64(), rl(0.0), rl(spans.f64()));
+    let mut out = room(segs.plus(1));
+    let mut i = 0;
+    while i <= segs {
+        let u = rl(i.f64()) * spans.f64() / segs.f64();
+        // The control points that shape the span u is in, blended by de Boor's algorithm.
+        let first = u.to_usize().min(spans.minus(1));
+        let mut p = Vec::new();
+        let mut j = 0;
+        while j <= degree {
+            p.put((*c.at(first.plus(j)), *w.at(first.plus(j))));
+            j = j.up();
+        }
+        let mut left = degree;
+        while left > 0 {
+            calm();
+            let mut j = 0;
+            while j < left {
+                let (a, wa) = *p.at(j);
+                let (b, wb) = *p.at(j.plus(1));
+                let lo = knot(first.plus(j).plus(degree.minus(left)).plus(1));
+                let t = (u - lo) / (knot(first.plus(j).plus(degree).plus(1)) - lo);
+                let wt = wa + (wb - wa) * t;
+                *p.at_mut(j) = (a.lerp(b, t * wb / wt), wt);
+                j = j.up();
+            }
+            left = left.minus(1);
+        }
+        out.put(p.at(0).0);
+        i = i.up();
+        discard(p);
+    }
+    out
 }
 
 /// The functions of one number: `k` is the place of `name` in the list of `math_fn`.
@@ -4343,7 +4608,7 @@ fn fn_of_x(k: usize, name: &str, a: &Args) -> Result<Option<Value>, String> {
     Ok(Some(Value::Num(match k {
         /* sqrt */ 0 => {
             if x < rl(0.0) {
-                return Err(st("sqrt of a negative number"));
+                return Err(t!("sqrt of a negative number").text());
             }
             x.sqrt()
         }
@@ -4372,7 +4637,7 @@ fn fn_of_x(k: usize, name: &str, a: &Args) -> Result<Option<Value>, String> {
 /// The easing called `how`.
 #[inline(never)]
 fn shaped(how: &str, x: Real) -> Result<Real, String> {
-    anim::shape(how, x).ok_or_else(|| cat!(w!("easing '"), how, "' is not one of smooth, linear, hold, in, out, bounce, spring"))
+    anim::shape(how, x).ok_or_else(|| cat!(w!("easing '"), how, t!("' is not one of smooth, linear, hold, in, out, bounce, spring")))
 }
 
 /// A colour in a string as (r, g, b).
@@ -4389,6 +4654,7 @@ fn between(a: &Value, b: &Value, k: Real) -> Result<Value, String> {
         (Value::List(x), Value::List(y)) if x.len() == y.len() => {
             let mut out = Vec::new();
             for (x, y) in x.iter().zip(y.iter()) {
+                calm();
                 out.put(between(x, y, k)?);
             }
             Value::List(out)
@@ -4401,7 +4667,7 @@ fn between(a: &Value, b: &Value, k: Real) -> Result<Value, String> {
         // Hex colours, by their digits as (r, g, b) would.
         (Value::Str(_), _) if digits(a).is_some() => between(&digits(a).unwrap_or(Value::None), b, k)?,
         (_, Value::Str(_)) if digits(b).is_some() => between(a, &digits(b).unwrap_or(Value::None), k)?,
-        _ => return Err(st("only numbers, lists of one length, colours and poses of one skeleton have values between them")),
+        _ => return Err(t!("only numbers, lists of one length, colours and poses of one skeleton have values between them").text()),
     })
 }
 
@@ -4419,11 +4685,11 @@ fn keys(a: &Args) -> Result<Value, String> {
     let end = ks.len().saturating_sub(1);
     for (i, k) in ks.iter().enumerate() {
         if !matches!(items(k), [Value::Num(_), _] | [Value::Num(_), _, Value::Str(_)]) || at(i) < at(i.saturating_sub(1)) {
-            return Err(cat!(w!("keys: key "), i.plus(1), " is not (time, value) or (time, value, \"easing\") with a time no less than the last"));
+            return Err(cat!(w!("keys: key "), i.up(), t!(" is not (time, value) or (time, value, \"easing\") with a time no less than the last")));
         }
     }
     if ks.is_empty() {
-        return Err(st("keys: key 1 is missing: keys(t, [(0, 1), (2, 5)])"));
+        return Err(t!("keys: key 1 is missing: keys(t, [(0, 1), (2, 5)])").text());
     }
     let how = a.word(2, w!("ease"), "smooth");
     let there_and_back = matches!(a.get(3, w!("loop")), Some(Value::Str(_)));
@@ -4436,10 +4702,10 @@ fn keys(a: &Args) -> Result<Value, String> {
     }
     let t = t + t0;
     let mut i = 0;
-    while i.plus(1) < end && at(i.plus(1)) <= t {
+    while i.up() < end && at(i.up()) <= t {
         i = i.up();
     }
-    let j = i.plus(1).min(end);
+    let j = i.up().min(end);
     let (from, to) = (items(ks.at(i)), items(ks.at(j)));
     let how = match to.get(2) { Some(Value::Str(s)) => s.as_str(), _ => how.as_str() };
     let k = shaped(how, (t - at(i)) / fmax(at(j) - at(i), rl(1e-12)))?;
@@ -4450,7 +4716,7 @@ fn keys(a: &Args) -> Result<Value, String> {
 #[inline(never)]
 fn path_arg(a: &Args, i: usize) -> Result<Path, String> {
     let pts = match a.get(i, w!("path")) { None if i == 99 => Some(Vec::new()), v => v.and_then(to_pts3).filter(|p| p.len() > 1) };
-    pts.and_then(|p| Path::new(&p)).ok_or_else(|| bad_arg(&a.fname, "path", "two or more points", ""))
+    pts.and_then(|p| Path::new(&p)).ok_or_else(|| bad_arg(a.fname, "path", "two or more points", ""))
 }
 
 /// follow(part, path, u, bank=): a part or a pose moved a part `u` of the way along the path.
@@ -4477,6 +4743,7 @@ fn follow(a: &Args) -> Result<Value, String> {
             }
         }
     }
+    discard(p);
     Ok(v)
 }
 
@@ -4490,9 +4757,14 @@ fn pts_val(ps: &Vec<V3>) -> Value {
     Value::List(out)
 }
 
-fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
-    // Those of one number come first: they are the ones that points are made with.
-    let k = which(name, "sqrt sin cos tan asin acos atan abs floor ceil round radians rad degrees deg exp log int ease float atan2 pow rand lerp clamp min max len sum range linspace resample spline bezier str zip keys");
+/// What `call_in` notes for names that are not in MATH: this, less one before it is known to be an
+/// operation on meshes, or from OWN on the number of a function of the script.
+const OP: usize = 99;
+const OWN: usize = 100;
+/// Those of one number come first: they are the ones that points are made with.
+const MATH: &str = "sqrt sin cos tan asin acos atan abs floor ceil round radians rad degrees deg exp log int ease float atan2 pow rand lerp clamp min max len sum range linspace resample spline bezier str zip keys nurbs bspline";
+
+fn math_fn(k: usize, name: &str, a: &Args) -> Result<Option<Value>, String> {
     if k < 20 {
         return fn_of_x(k, name, a);
     }
@@ -4504,7 +4776,7 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
         /* rand */ 2 => {
             let (i, sd) = (a.req(0, w!("i")), a.num(1, w!("seed"), rl(0.0)));
             if i != i.floor() || sd != sd.floor() || i.abs().max(sd.abs()) > rl(4294967296.0) {
-                return Err(st("rand: i and seed must be whole numbers from -2^32 to 2^32"));
+                return Err(t!("rand: i and seed must be whole numbers from -2^32 to 2^32").text());
             }
             let mix = |x: u64| -> u64 {
                 let x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -4537,15 +4809,16 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
         /* len */ 7 => match a.pos.get(0) {
             Some(Value::List(v)) => Real::of_usize(v.len()),
             Some(Value::Str(s)) => Real::of_usize(s.len()),
-            _ => return Err(st("len needs a list or a string")),
+            _ => return Err(t!("len needs a list or a string").text()),
         },
         /* sum */ 8 => match a.pos.get(0) {
             Some(Value::List(v)) => {
                 let mut s = rl(0.0);
                 for x in v {
+                    calm();
                     match x {
                         Value::Num(n) => s += *n,
-                        _ => return Err(st("sum needs numbers")),
+                        _ => return Err(t!("sum needs numbers").text()),
                     }
                 }
                 s
@@ -4559,7 +4832,7 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
                 (rl(0.0), a.req(0, w!("stop")), rl(1.0))
             };
             if step == rl(0.0) {
-                return Err(st("range step is zero"));
+                return Err(t!("range step is zero").text());
             }
             let mut out = Vec::new();
             let mut x = lo;
@@ -4589,47 +4862,41 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
         /* resample */ 11 => {
             let p = match a.get(0, w!("pts")).and_then(to_pts3) {
                 Some(points) if points.len() >= 2 => points,
-                _ => return Err(st("resample: needs 2 or more points")),
+                _ => return Err(t!("resample: needs 2 or more points").text()),
             };
             let n = count_of(a, 1, w!("segs"), rl(24.0), 1.0, 65536.0)?;
             let smooth = a.num(99, w!("smooth"), rl(0.0));
             if !smooth.is_finite() || smooth < rl(0.0) || smooth > rl(1.0) {
                 discard(p);
-                return Err(st("resample: smooth must be between 0 and 1"));
+                return Err(t!("resample: smooth must be between 0 and 1").text());
             }
             let path = if smooth > rl(0.0) { smooth_path(&p, smooth) } else { p };
             return Ok(Some(pts_val(&sample_path(&path, n, a.boolean(99, w!("cubic"), true)))));
         }
         /* spline */ 12 => {
             let v = a.get(0, w!("pts"));
-            let p = match v.and_then(to_pts3) { Some(x) => x, None => return Err(st("spline: points must be [(x,y), ...] or [(x,y,z), ...]")) };
+            let p = match v.and_then(to_pts3) { Some(x) => x, None => return Err(t!("spline: points must be [(x,y), ...] or [(x,y,z), ...]").text()) };
             let n = count_of(a, 1, w!("n"), rl(8.0), 1.0, 256.0)?;
             return Ok(Some(pts_val(&spline(&p, n, a.boolean(99, w!("closed"), false)))));
         }
-        /* bezier */ 13 => {
-            let c = match a.get(0, w!("points")).and_then(to_pts3) { Some(x) if x.len() > 1 => x, _ => return Err(st("bezier: needs 2 or more control points")) };
-            let n = count_of(a, 1, w!("segs"), rl(24.0), 4.0, 128.0)?;
-            let mut out = Vec::new();
-            let mut w: Vec<V3> = Vec::new();
-            let mut i = 0;
-            while i <= n {
-                w.clear();
-                w.extend_from_slice(&c);
-                let mut k = w.len();
-                while k > 1 {
-                    let mut j = 0;
-                    while j.plus(1) < k {
-                        *w.at_mut(j) = w.at(j).lerp(*w.at(j.plus(1)), rl(i.f64()) / n.f64());
-                        j = j.plus(1);
+        /* bezier nurbs bspline */ 13 | 17 | 18 => {
+            let c = match a.get(0, w!("points")).and_then(to_pts3) { Some(x) if x.len() > 1 => x, _ => return Err(cat!(a.fname, t!(": needs 2 or more control points"))) };
+            let most = c.len().minus(1);
+            let mut w = vec![rl(1.0); c.len()];
+            // A Bezier curve is the B-spline of the highest degree its points allow.
+            let (degree, n) = if k == 33 {
+                (most, count_of(a, 1, w!("segs"), rl(24.0), 4.0, 128.0)?)
+            } else {
+                if let Some(v) = a.kw(w!("weights")) {
+                    w = nums(Some(v), rl(1.0)).unwrap_or(Vec::new());
+                    if w.len() != c.len() || w.iter().any(|x| !x.is_finite() || *x <= rl(0.0)) {
+                        return Err(bad_arg(a.fname, "weights", "a list of positive numbers, one for each point", ""));
                     }
-                    k -= 1;
                 }
-                out.put(*w.at(0));
-                i = i.plus(1);
-            }
-            discard(c);
-            discard(w);
-            return Ok(Some(pts_val(&out)));
+                // Sculta's range of degrees.
+                (count_of(a, 1, w!("degree"), rl(3.0), 1.0, most.min(5).f64())?, count_of(a, 2, w!("segs"), rl(32.0), 4.0, 128.0)?)
+            };
+            return Ok(Some(pts_val(&nurbs(&c, &w, degree, n))));
         }
         /* str */ 14 => return Ok(Some(Value::Str(show(a.pos.get(0).unwrap_or(&Value::None))))),
         /* zip */ 15 => {
@@ -4643,7 +4910,7 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
                     }
                     return Ok(Some(Value::List(out)));
                 }
-                _ => return Err(st("zip needs two lists")),
+                _ => return Err(t!("zip needs two lists").text()),
             }
         }
         _ => return Ok(None),
@@ -4656,7 +4923,7 @@ fn math_fn(name: &str, a: &Args) -> Result<Option<Value>, String> {
 fn count_of(a: &Args, i: usize, name: Word, dflt: Real, lo: f64, hi: f64) -> Result<usize, String> {
     let s = a.num(i, name, dflt);
     if !s.is_finite() {
-        return Err(cat!(a.fname, w!(": "), name, " must be a finite number"));
+        return Err(cat!(a.fname, w!(": "), name, t!(" must be a finite number")));
     }
     Ok(clamp(s, rl(lo), rl(hi)).to_usize())
 }
@@ -4666,10 +4933,10 @@ fn count_of(a: &Args, i: usize, name: Word, dflt: Real, lo: f64, hi: f64) -> Res
 fn copies_of(a: &Args, dflt: Real) -> Result<usize, String> {
     let n = a.num(1, w!("n"), dflt);
     if !n.is_finite() || n < rl(1.0) {
-        return Err(cat!(a.fname, ": count must be at least 1"));
+        return Err(cat!(a.fname, t!(": count must be at least 1")));
     }
     if n > rl(256.0) {
-        return Err(cat!(a.fname, ": count must be at most 256"));
+        return Err(cat!(a.fname, t!(": count must be at most 256")));
     }
     Ok(n.to_usize())
 }
@@ -4685,14 +4952,14 @@ fn segs_of(a: &Args, i: usize, dflt: Real) -> Result<usize, String> {
     count_of(a, i, w!("segs"), dflt, 3.0, 4096.0)
 }
 
-fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<Mesh>, String> {
+fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, BoxMesh)>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>) -> Result<Option<BoxMesh>, String> {
     let m = match which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import") {
         /* box cube */ 0 | 1 => {
             let sx = a.num(0, w!("sx"), rl(1.0));
             let sy = a.num(1, w!("sy"), sx);
             let sz = a.num(2, w!("sz"), sy);
             if sx <= rl(0.0) || sy <= rl(0.0) || sz <= rl(0.0) {
-                return Err(st("box: sizes must be positive"));
+                return Err(t!("box: sizes must be positive").text());
             }
             make_box(sx, sy, sz)
         }
@@ -4701,7 +4968,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             let h = a.num(1, w!("h"), rl(1.0));
             let segs = count_of(a, 2, w!("segs"), rl(32.0), 3.0, 4096.0)?;
             if r <= rl(0.0) || h <= rl(0.0) {
-                return Err(st("cyl: r and h must be positive"));
+                return Err(t!("cyl: r and h must be positive").text());
             }
             let mut m = make_cyl(r, h, segs);
             orient_axis(&mut m, a.axis(99, 2));
@@ -4743,7 +5010,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             let ri = a.num(1, w!("ri"), rl(0.4));
             let h = a.num(2, w!("h"), rl(1.0));
             if ri >= ro {
-                return Err(st("pipe: ri must be less than ro"));
+                return Err(t!("pipe: ri must be less than ro").text());
             }
             let segs = segs_of(a, 3, rl(32.0))?;
             let mut m = make_pipe(ro, ri, h, segs);
@@ -4751,12 +5018,12 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             m
         }
         /* revolve lathe */ 11 | 12 => {
-            let prof = match a.get(0, w!("profile")).and_then(to_pts2) { Some(x) => x, None => return Err(st("revolve: profile must be [(r, z), ...]")) };
+            let prof = match a.get(0, w!("profile")).and_then(to_pts2) { Some(x) => x, None => return Err(t!("revolve: profile must be [(r, z), ...]").text()) };
             let segs = segs_of(a, 1, rl(32.0))?;
             revolve(&rev_profile(&prof, strict, warn, line)?, segs, rl(0.0))
         }
         /* extrude2d prism */ 13 | 14 => {
-            let pts = match a.get(0, w!("pts")).and_then(to_pts2) { Some(x) => x, None => return Err(st("extrude2d: points must be [(x, y), ...]")) };
+            let pts = match a.get(0, w!("pts")).and_then(to_pts2) { Some(x) => x, None => return Err(t!("extrude2d: points must be [(x, y), ...]").text()) };
             let (mut z0, mut z1, h) = (a.num(1, w!("z0"), rl(0.0)), a.num(2, w!("z1"), rl(1.0)), a.num(99, w!("h"), rl(0.0)));
             if h != rl(0.0) {
                 z1 = z0 + h;
@@ -4766,18 +5033,19 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             }
             if z0 == z1 {
                 discard(pts);
-                return Err(st("extrude2d: z0 and z1 must differ"));
+                return Err(t!("extrude2d: z0 and z1 must differ").text());
             }
             no_crossing("extrude2d", "outline", &pts, strict, warn, line)?;
             let mut m = extrude2d(&pts, z0, z1);
             if let Some(Value::List(holes)) = a.kw(w!("holes")) {
                 for h in holes {
-                    let hp = match to_pts2(h) { Some(x) => x, None => return Err(st("extrude2d: bad hole")) };
+                    let hp = match to_pts2(h) { Some(x) => x, None => return Err(t!("extrude2d: bad hole").text()) };
                     no_crossing("extrude2d", "hole", &hp, strict, warn, line)?;
                     let d = (z1 - z0).abs();
                     let hm = extrude2d(&hp, fmin(z0, z1) - d, fmax(z0, z1) + d);
                     m = boolean(&m, &hm, Op::Subtract);
                     discard(hm);
+                    discard(hp);
                 }
             }
             m
@@ -4796,24 +5064,24 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             extrude2d(&pts, -h * 0.5, h * 0.5)
         }
         /* tube */ 17 => {
-            let path = match a.get(0, w!("path")).and_then(to_pts3) { Some(x) => x, None => return Err(st("tube: path must be [(x,y,z), ...]")) };
-            let rs = match nums(a.get(1, w!("r")), rl(0.08)) { Some(x) => x, None => return Err(st("tube: r must be a radius or a list of radii")) };
+            let path = match a.get(0, w!("path")).and_then(to_pts3) { Some(x) => x, None => return Err(t!("tube: path must be [(x,y,z), ...]").text()) };
+            let rs = match nums(a.get(1, w!("r")), rl(0.08)) { Some(x) => x, None => return Err(t!("tube: r must be a radius or a list of radii").text()) };
             let segs = count_of(a, 2, w!("segs"), rl(12.0), 6.0, 4096.0)?;
             let closed = a.boolean(99, w!("closed"), false);
             let m = if rs.len() == 1 { tube(&path, *rs.at(0), segs, closed) } else { sweep(&path, &circle(rl(1.0), segs), &rs, rl(0.0), closed, false) };
             if m.faces.is_empty() {
                 discard(m);
                 discard(rs);
-                return Err(st("tube: path needs at least 2 distinct points (3 if closed)"));
+                return Err(t!("tube: path needs at least 2 distinct points (3 if closed)").text());
             }
             m
         }
         /* sweep */ 18 => {
-            let prof = match a.get(0, w!("profile")).and_then(to_pts2) { Some(x) => x, None => return Err(st("sweep: profile must be [(x, y), ...]")) };
-            let path = match a.get(1, w!("path")).and_then(to_pts3) { Some(x) => x, None => return Err(st("sweep: path must be [(x,y,z), ...]")) };
+            let prof = match a.get(0, w!("profile")).and_then(to_pts2) { Some(x) => x, None => return Err(t!("sweep: profile must be [(x, y), ...]").text()) };
+            let path = match a.get(1, w!("path")).and_then(to_pts3) { Some(x) => x, None => return Err(t!("sweep: path must be [(x,y,z), ...]").text()) };
             let sc = match a.kw(w!("scale_end")).or(a.kw(w!("taper"))) {
                 Some(Value::Num(e)) => vec![rl(1.0), clamp(*e, rl(0.05), rl(10.0))],
-                _ => match nums(a.kw(w!("scale")), rl(1.0)) { Some(x) => x, None => return Err(st("sweep: scale must be a number or a list")) },
+                _ => match nums(a.kw(w!("scale")), rl(1.0)) { Some(x) => x, None => return Err(t!("sweep: scale must be a number or a list").text()) },
             };
             let closed = a.boolean(99, w!("closed"), false);
             let m = sweep(&path, &prof, &sc, a.num(99, w!("twist"), rl(0.0)), closed, true);
@@ -4824,6 +5092,10 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
                     "sweep: needs a profile of 3 or more points and a path of 2 or more distinct points"
                 }));
             }
+            discard(closed);
+            discard(sc);
+            discard(path);
+            discard(prof);
             m
         }
         /* loft */ 19 => loft_prim(a)?,
@@ -4851,7 +5123,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             let h = a.num(2, w!("height"), sx * 0.2);
             let res = a.num(99, w!("res"), rl(128.0));
             if sx <= rl(0.0) || sy <= rl(0.0) || h <= rl(0.0) || res < rl(2.0) || res > rl(2048.0) {
-                return Err(st("terrain: sizes and height must be positive, res 2..2048"));
+                return Err(t!("terrain: sizes and height must be positive, res 2..2048").text());
             }
             let oct = clamp(a.num(99, w!("octaves"), rl(6.0)), rl(1.0), rl(12.0)).to_usize();
             let flat = a.vec3(99, w!("flat"), V3::zero());
@@ -4865,7 +5137,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             let n = text_len(&t, tr);
             if n == 0 || n > 64 || !(h > rl(1e-5) && d > rl(1e-5)) {
                 discard(t);
-                return Err(st("text3d: needs 1 to 64 characters of A-Z, Turkish letters, 0-9, space and -._:&!?',/+() and size and depth above 0"));
+                return Err(t!("text3d: needs 1 to 64 characters of A-Z, Turkish letters, 0-9, space and -._:&!?',/+() and size and depth above 0").text());
             }
             text3d(&t, h, d, tr)
         }
@@ -4887,14 +5159,14 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
             let path = match pv {
                 Some(Value::Str(s)) => st(s),
                 Some(Value::Sym(s)) => st(s),
-                _ => return Err(st("load: missing path string")),
+                _ => return Err(t!("load: missing path string").text()),
             };
             let up = a.boolean(99, w!("yup"), false);
             let mut i = 0;
-            let mut found: Option<Mesh> = None;
+            let mut found: Option<BoxMesh> = None;
             while i < assets.len() {
                 if (*assets.at(i)).0 == path {
-                    found = Some((*assets.at(i)).1.clone());
+                    found = Some((*assets.at(i)).1.dup());
                     break;
                 }
                 i = i.up();
@@ -4904,6 +5176,7 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
                     if up {
                         m.hold();
                         for v in m.verts.iter_mut() {
+                            calm();
                             let p = *v;
                             *v = v3(p.x, -p.z, p.y);
                         }
@@ -4926,23 +5199,23 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<(String, Mesh)>, missing: &m
 /// thread along +z from 0 to pitch * turns (see make_thread), with Sculta's checks, 8 rings per
 /// pitch (8 to 2048 in all) and segs clamped to 12..96.
 #[inline(never)]
-fn thread_prim(a: &Args) -> Result<Mesh, String> {
+fn thread_prim(a: &Args) -> Result<BoxMesh, String> {
     let r0 = a.req(0, w!("r_minor"));
     let r1 = a.num(1, w!("r_major"), r0 * 1.15);
     let p = a.num(2, w!("pitch"), r0 * 0.3);
     let n = a.num(3, w!("turns"), rl(4.0));
     let s = a.num(4, w!("segs"), rl(28.0));
     if !(s >= rl(0.0)) || s != s.floor() {
-        return Err(cat!("thread: segs must be a whole number >= 0, not ", fmt_num(s)));
+        return Err(cat!(t!("thread: segs must be a whole number >= 0, not "), fmt_num(s)));
     }
     if !(r0 > rl(1e-5) && r1 > r0 + 1e-5 && r1.is_finite()) {
-        return Err(st("thread: needs finite 0 < r_minor < r_major"));
+        return Err(t!("thread: needs finite 0 < r_minor < r_major").text());
     }
     if !(p > rl(1e-5) && p.is_finite() && n > rl(0.25) && n.is_finite()) {
-        return Err(st("thread: needs finite pitch > 0 and turns > 0.25"));
+        return Err(t!("thread: needs finite pitch > 0 and turns > 0.25").text());
     }
     if !(p * n <= rl(1e9) && r1 <= rl(1e9)) {
-        return Err(st("thread: too big (length and r_major must be at most 1e9)"));
+        return Err(t!("thread: too big (length and r_major must be at most 1e9)").text());
     }
     let rings = clamp((n * 8.0).ceil(), rl(8.0), rl(2048.0)).to_usize();
     Ok(make_thread(r0, r1, p, p * n, clamp(s, rl(12.0), rl(96.0)).to_usize(), rings))
@@ -4961,9 +5234,8 @@ fn tooth_half_angle(pitch_half: Real, rb: Real, r: Real) -> Real {
 }
 
 /// Clip each tooth-outline segment against the actual convex bore polygon.
-#[inline(never)]
 fn bore_touches_outline(outline: &Vec<(Real, Real)>, bore: &Vec<(Real, Real)>, root: Real) -> bool {
-    let point = |p: (Real, Real)| v3(p.0 / root, p.1 / root, rl(0.0));
+    let point: &dyn Fn((Real, Real)) -> _ = &|p: (Real, Real)| v3(p.0 / root, p.1 / root, rl(0.0));
     let mut hole: Vec<V3> = room(bore.len());
     for p in bore {
         hole.put(point(*p));
@@ -5009,23 +5281,23 @@ fn bore_touches_outline(outline: &Vec<(Real, Real)>, bore: &Vec<(Real, Real)>, r
 /// distance module * (z1 + z2) / 2, the second turned by 180 / z2 degrees when z2 is even.
 /// `bore` cuts a 32-sided hole of that radius, which must stay inside the tooth-root outline.
 #[inline(never)]
-fn gear_prim(a: &Args) -> Result<Mesh, String> {
+fn gear_prim(a: &Args) -> Result<BoxMesh, String> {
     let z = a.req(0, w!("teeth"));
     if !(z >= rl(4.0) && z <= rl(200.0)) || z != z.floor() {
-        return Err(cat!("gear: teeth must be a whole number from 4 to 200, not ", fmt_num(z)));
+        return Err(cat!(t!("gear: teeth must be a whole number from 4 to 200, not "), fmt_num(z)));
     }
     let m = a.num(1, w!("module"), rl(1.0));
     let h = a.num(2, w!("h"), rl(1.0));
     let pa = a.num(3, w!("pressure_angle"), rl(20.0));
     let bore = a.num(4, w!("bore"), rl(0.0));
     if !(m > rl(0.0)) || !m.is_finite() {
-        return Err(st("gear: module must be a positive number"));
+        return Err(t!("gear: module must be a positive number").text());
     }
     if !(h > rl(0.0)) || !h.is_finite() {
-        return Err(st("gear: h must be a positive number"));
+        return Err(t!("gear: h must be a positive number").text());
     }
     if !(pa >= rl(5.0) && pa <= rl(45.0)) {
-        return Err(st("gear: pressure_angle must be from 5 to 45 degrees"));
+        return Err(t!("gear: pressure_angle must be from 5 to 45 degrees").text());
     }
     let rp = m * z * 0.5;
     let ra = rp + m;
@@ -5034,7 +5306,7 @@ fn gear_prim(a: &Args) -> Result<Mesh, String> {
     let alpha = deg(pa);
     let rb = rp * alpha.cos();
     if !(bore >= rl(0.0)) || !(bore < rf) {
-        return Err(cat!("gear: bore must be from 0 to below the root radius ", Fixed(rf, 4)));
+        return Err(cat!(t!("gear: bore must be from 0 to below the root radius "), Fixed(rf, 4)));
     }
     let half_pitch = PI / z;
     // Each flank gives up half of the backlash at the pitch circle.
@@ -5061,7 +5333,7 @@ fn gear_prim(a: &Args) -> Result<Mesh, String> {
     // Points along each flank, from the root (or base circle) to the tip. Four keep the area
     // within 0.4% of Sculta's for every tooth count and pressure angle; big gears need fewer.
     let nf: usize = if n <= 64 { 4 } else { 3 };
-    let mut flank: Vec<(Real, Real)> = Vec::with_capacity(nf);
+    let mut flank: Vec<(Real, Real)> = room(nf);
     let mut j = 0;
     while j < nf {
         let r = low + (tip - low) * (j.f64()) / ((nf - 1).f64());
@@ -5100,7 +5372,7 @@ fn gear_prim(a: &Args) -> Result<Mesh, String> {
         // Each outline edge spans at most a tooth pitch. Below this bound
         // even a round hole cannot touch it; only check near-root bores.
         if bore >= rf * half_pitch.cos() && bore_touches_outline(&pts, &hole, rf) {
-            return Err(st("gear: bore touches or crosses the tooth-root outline; reduce bore radius"));
+            return Err(t!("gear: bore touches or crosses the tooth-root outline; reduce bore radius").text());
         }
         let g = extrude2d(&pts, -h * 0.5, h * 0.5);
         return Ok(boolean(&g, &extrude2d(&hole, -h, h), Op::Subtract));
@@ -5115,9 +5387,9 @@ fn gear_prim(a: &Args) -> Result<Mesh, String> {
 fn no_crossing(f: &str, what: &str, l: &Vec<(Real, Real)>, strict: bool, warn: &mut Vec<String>, line: usize) -> Result<(), String> {
     if ops::crosses(l) {
         if strict {
-            return Err(cat!(f, w!(": the "), what, " crosses itself, so the surface would pass through itself"));
+            return Err(cat!(f, w!(": the "), what, t!(" crosses itself, so the surface would pass through itself")));
         }
-        warn.put(cat!(Line(line), w!(": "), f, w!(": the "), what, " crosses itself, so the surface passes through itself (built: --no-strict)"));
+        warn.put(cat!(Line(line), w!(": "), f, w!(": the "), what, t!(" crosses itself, so the surface passes through itself (built: --no-strict)")));
     }
     Ok(())
 }
@@ -5129,6 +5401,7 @@ fn no_crossing(f: &str, what: &str, l: &Vec<(Real, Real)>, strict: bool, warn: &
 fn rev_profile(prof: &Vec<(Real, Real)>, strict: bool, warn: &mut Vec<String>, line: usize) -> Result<Vec<(Real, Real)>, String> {
     let mut p: Vec<(Real, Real)> = Vec::new();
     for q in prof {
+        calm();
         if p.last().map_or(true, |l: &(Real, Real)| (l.0 - q.0).abs() + (l.1 - q.1).abs() >= rl(1e-9)) {
             p.put(*q);
         }
@@ -5165,18 +5438,19 @@ fn orient_axis(m: &mut Mesh, ax: usize) {
 }
 
 /// Applies the shared placement keywords of primitives: rot=, z0=, at=.
-fn place(mut m: Mesh, a: &Args) -> Result<Mesh, String> {
+fn place(mut m: BoxMesh, a: &Args) -> Result<BoxMesh, String> {
     if let Some(r) = a.kw(w!("rot")) {
-        let rv = match to_v3(r) { Some(x) => x, None => return Err(cat!(a.fname, ": rot= must be (rx, ry, rz)")) };
+        let rv = match to_v3(r) { Some(x) => x, None => return Err(cat!(a.fname, t!(": rot= must be (rx, ry, rz)"))) };
         m.turn(&Mat::euler_deg(rv));
+        discard(rv);
     }
     if let Some(Value::Num(z0)) = a.kw(w!("z0")) {
         let (lo, _) = m.bbox();
         m.transform(&Mat::translate(v3(rl(0.0), rl(0.0), *z0 - lo.z)));
     }
     // An arc_tube's at= is its center.
-    if let Some(at) = if w!("arc_tube").is(&a.fname) { None } else { a.kw(w!("at")) } {
-        let ps = match placements(at) { Some(x) => x, None => return Err(bad_at(&a.fname)) };
+    if let Some(at) = if w!("arc_tube").is(a.fname) { None } else { a.kw(w!("at")) } {
+        let ps = match placements(at) { Some(x) => x, None => return Err(bad_at(a.fname)) };
         if ps.len() == 1 {
             m.transform(&Mat::translate(ps[0]));
         } else {
@@ -5198,9 +5472,9 @@ pub fn spec_text(t: &str) -> String {
     if w!("all").is(t) {
         return s;
     }
-    let start = if t.is_empty() { Some(0) } else { find(&s, &cat!(w!("\n@"), t, '\n'), 0).map(|i| i.plus(1)) };
+    let start = if t.is_empty() { Some(0) } else { find(&s, &cat!(w!("\n@"), t, '\n'), 0).map(|i| i.up()) };
     match start {
-        Some(i) => st(s.get(i..find(&s, "\n@", i.plus(1)).unwrap_or(s.len())).unwrap_or("")),
+        Some(i) => st(s.get(i..find(&s, "\n@", i.up()).unwrap_or(s.len())).unwrap_or("")),
         None => String::new(),
     }
 }
@@ -5227,7 +5501,8 @@ fn spec_names() -> String {
         if j > i && j < b.len() && *b.at(j) == b'(' && (i == 0 || !is_id_start(*b.at(i.minus(1)))) {
             put!(out, all.as_str().span(i, j), ' ');
         }
-        i = j.plus(1);
+        i = j.up();
     }
+    discard(all);
     out
 }

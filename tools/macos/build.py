@@ -27,7 +27,7 @@ def check(binary):
                              ("cut(cyl(0.5, 0.6, segs=64))", 1)]:
         script.write_text(f"p = box(4,2,0.4) | {operation}\n")
         try:
-            data = subprocess.check_output([binary, "eval", "--json", script], timeout=15)
+            data = subprocess.check_output([binary, "eval", "--full", script], timeout=15)
         except subprocess.TimeoutExpired:
             raise BuildError(f"Smoke test hung: {operation}")
         except subprocess.CalledProcessError as error:
@@ -35,13 +35,12 @@ def check(binary):
         try:
             part = json.loads(data)["parts"]["p"]
             watertight = part["watertight"]
-            # Compact JSON leaves out one component and genus 0.
-            components = part.get("components", 1)
-            holes = part.get("genus", 0)
+            components = part["components"]
+            holes = part["genus"]
             if type(watertight) is not bool or type(components) is not int or type(holes) is not int:
                 raise TypeError("Invalid topology field type")
         except (ValueError, KeyError, TypeError):
-            raise BuildError(f"Unreadable eval --json output for {operation}: {data[:200]!r}")
+            raise BuildError(f"Unreadable eval --full output for {operation}: {data[:200]!r}")
         if not watertight or components != 1 or holes != genus:
             raise BuildError(f"Unexpected geometry for {operation}: {part}")
 

@@ -1,0 +1,270 @@
+// The words of the Metal shading language that Bob's shaders use, for clang. With this header the
+// files in ../metal/shaders compile unchanged for CUDA (PTX), for HIP (AMD code objects) and as
+// ordinary C++ for the checks. No toolkit headers or device libraries are needed. The shaders ask for
+// this file by the name it has on a Mac.
+#pragma once
+
+#if defined(__NVPTX__) || defined(__AMDGCN__)
+#define BOB_CARD 1
+#endif
+
+#define device
+#define thread
+#define constant const
+#define kernel inline
+#define isfinite bob_isfinite
+
+typedef unsigned int uint;
+typedef unsigned char uchar;
+typedef unsigned long long ulong;
+typedef long long bob_long;  // 64 bits on every system
+#define long bob_long
+
+#define M_PI_F 3.14159265358979323846f
+#define FN inline __attribute__((always_inline))
+
+// ---- Vectors. `v.xyz` and `v.xy` are the first parts of v itself; other orders are read only.
+template <class V, class T, int A, int B, int C = -1> struct Order {
+    T e[C < 0 ? (A > B ? A : B) + 1 : 3];
+    FN operator V() const {
+        if constexpr (C < 0) return V(e[A], e[B]);
+        else return V(e[A], e[B], e[C]);
+    }
+};
+
+template <class T> struct vec2 {
+    union {
+        struct { T x, y; };
+        Order<vec2<T>, T, 1, 0> yx;
+    };
+    vec2() = default;
+    FN constexpr vec2(T v) : x(v), y(v) {}
+    FN constexpr vec2(T a, T b) : x(a), y(b) {}
+    template <class U> FN explicit constexpr vec2(vec2<U> v) : x(T(v.x)), y(T(v.y)) {}
+    FN T &operator[](uint i) { return (&x)[i]; }
+    FN const T &operator[](uint i) const { return (&x)[i]; }
+};
+
+template <class T> struct vec3 {
+    union {
+        struct { T x, y, z; };
+        vec2<T> xy;
+        Order<vec2<T>, T, 1, 2> yz;
+        Order<vec2<T>, T, 0, 2> xz;
+        Order<vec3<T>, T, 1, 2, 0> yzx;
+        Order<vec3<T>, T, 2, 0, 1> zxy;
+    };
+    vec3() = default;
+    FN constexpr vec3(T v) : x(v), y(v), z(v) {}
+    FN constexpr vec3(T a, T b, T c) : x(a), y(b), z(c) {}
+    FN constexpr vec3(vec2<T> v, T c) : x(v.x), y(v.y), z(c) {}
+    FN constexpr vec3(T a, vec2<T> v) : x(a), y(v.x), z(v.y) {}
+    template <class U> FN explicit constexpr vec3(vec3<U> v) : x(T(v.x)), y(T(v.y)), z(T(v.z)) {}
+    FN T &operator[](uint i) { return (&x)[i]; }
+    FN const T &operator[](uint i) const { return (&x)[i]; }
+};
+
+template <class T> struct alignas(sizeof(T) * 4) vec4 {
+    union {
+        struct { T x, y, z, w; };
+        vec3<T> xyz;
+        vec2<T> xy;
+        Order<vec2<T>, T, 1, 2> yz;
+        Order<vec2<T>, T, 2, 3> zw;
+    };
+    vec4() = default;
+    FN constexpr vec4(T v) : x(v), y(v), z(v), w(v) {}
+    FN constexpr vec4(T a, T b, T c, T d) : x(a), y(b), z(c), w(d) {}
+    FN constexpr vec4(vec2<T> v, T c, T d) : x(v.x), y(v.y), z(c), w(d) {}
+    FN constexpr vec4(vec3<T> v, T d) : x(v.x), y(v.y), z(v.z), w(d) {}
+    FN T &operator[](uint i) { return (&x)[i]; }
+    FN const T &operator[](uint i) const { return (&x)[i]; }
+};
+
+typedef vec2<float> float2;
+typedef vec3<float> float3;
+typedef vec4<float> float4;
+typedef vec2<int> int2;
+typedef vec2<uint> uint2;
+typedef vec4<uint> uint4;
+typedef vec2<long> long2;
+typedef vec3<long> long3; typedef vec3<uint> uint3;
+typedef vec3<uchar> uchar3;
+typedef vec4<uchar> uchar4;
+typedef vec2<bool> bool2;
+typedef vec3<bool> bool3;
+
+// ---- Operators, one component at a time.
+#define OPS(V, S, E)                                                                             \
+    FN V operator+(V a, V b) { E(V, +) }                                                \
+    FN V operator-(V a, V b) { E(V, -) }                                                \
+    FN V operator*(V a, V b) { E(V, *) }                                                \
+    FN V operator/(V a, V b) { E(V, /) }                                                \
+    FN V operator+(V a, S b) { return a + V(b); }                                                 \
+    FN V operator-(V a, S b) { return a - V(b); }                                                 \
+    FN V operator*(V a, S b) { return a * V(b); }                                                 \
+    FN V operator/(V a, S b) { return a / V(b); }                                                 \
+    FN V operator+(S a, V b) { return V(a) + b; }                                                 \
+    FN V operator-(S a, V b) { return V(a) - b; }                                                 \
+    FN V operator*(S a, V b) { return V(a) * b; }                                                 \
+    FN V operator/(S a, V b) { return V(a) / b; }                                                 \
+    FN V &operator+=(V &a, V b) { return a = a + b; }                                             \
+    FN V &operator-=(V &a, V b) { return a = a - b; }                                             \
+    FN V &operator*=(V &a, V b) { return a = a * b; }                                             \
+    FN V &operator/=(V &a, V b) { return a = a / b; }                                             \
+    FN V &operator+=(V &a, S b) { return a = a + V(b); }                                          \
+    FN V &operator-=(V &a, S b) { return a = a - V(b); }                                          \
+    FN V &operator*=(V &a, S b) { return a = a * V(b); }                                          \
+    FN V &operator/=(V &a, S b) { return a = a / V(b); }
+#define E2(R, op) return R(a.x op b.x, a.y op b.y);
+#define E3(R, op) return R(a.x op b.x, a.y op b.y, a.z op b.z);
+#define E4(R, op) return R(a.x op b.x, a.y op b.y, a.z op b.z, a.w op b.w);
+OPS(float2, float, E2) OPS(float3, float, E3) OPS(float4, float, E4)
+OPS(int2, int, E2) OPS(uint2, uint, E2) OPS(long3, long, E3)
+FN float2 operator-(float2 a) { return float2(-a.x, -a.y); }
+FN float3 operator-(float3 a) { return float3(-a.x, -a.y, -a.z); }
+
+#define COMPARE(V, B, E)                                                                         \
+    FN B operator<(V a, V b) { E(B, <) }                                                         \
+    FN B operator>(V a, V b) { E(B, >) }                                                         \
+    FN B operator<=(V a, V b) { E(B, <=) }                                                       \
+    FN B operator>=(V a, V b) { E(B, >=) }                                                       \
+    FN B operator==(V a, V b) { E(B, ==) }                                                       \
+    FN B operator!=(V a, V b) { E(B, !=) }
+COMPARE(float2, bool2, E2) COMPARE(float3, bool3, E3) COMPARE(uint2, bool2, E2)
+FN bool3 operator&&(bool3 a, bool3 b) { E3(bool3, &) }
+FN bool any(bool2 b) { return b.x | b.y; }
+FN bool any(bool3 b) { return b.x | b.y | b.z; }
+FN bool all(bool2 b) { return b.x & b.y; }
+FN bool all(bool3 b) { return b.x & b.y & b.z; }
+FN float3 select(float3 a, float3 b, bool3 c) {
+    return float3(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z);
+}
+
+// ---- Bits.
+template <class T, class F> FN T as_type(F v) { return __builtin_bit_cast(T, v); }
+FN uint reverse_bits(uint v) { return __builtin_bitreverse32(v); }
+
+// ---- Scalar functions. The curves are written out here, because neither maker's library is
+// linked, and so that every device and the check on the CPU evaluate the same polynomials.
+FN float abs(float v) { return __builtin_fabsf(v); }
+FN float floor(float v) { return __builtin_floorf(v); }
+FN float copysign(float v, float s) { return __builtin_copysignf(v, s); }
+FN float min(float a, float b) { return __builtin_fminf(a, b); }
+FN float max(float a, float b) { return __builtin_fmaxf(a, b); }
+FN uint min(uint a, uint b) { return a < b ? a : b; }
+FN uint max(uint a, uint b) { return a > b ? a : b; }
+FN float clamp(float v, float lo, float hi) { return min(max(v, lo), hi); }
+FN float saturate(float v) { return clamp(v, 0.0f, 1.0f); }
+FN float mix(float a, float b, float t) { return a + (b - a) * t; }
+FN float fract(float v) { return min(v - floor(v), 0x1.fffffep-1f); }
+FN float smoothstep(float a, float b, float v) {
+    float t = saturate((v - a) / (b - a));
+    return t * t * (3.0f - 2.0f * t);
+}
+FN bool bob_isfinite(float v) { return (as_type<uint>(v) & 0x7f800000u) != 0x7f800000u; }
+FN bool3 bob_isfinite(float3 v) { return bool3(bob_isfinite(v.x), bob_isfinite(v.y), bob_isfinite(v.z)); }
+
+FN float sqrt(float v) {
+#if defined(__NVPTX__)
+    return __nvvm_sqrt_approx_ftz_f(v);
+#else
+    return __builtin_sqrtf(v);
+#endif
+}
+FN float rsqrt(float v) {
+#if defined(__NVPTX__)
+    return __nvvm_rsqrt_approx_ftz_f(v);
+#elif defined(__AMDGCN__)
+    return __builtin_amdgcn_rsqf(v);
+#else
+    return 1.0f / __builtin_sqrtf(v);
+#endif
+}
+
+// sin of v + quarter turns: v is brought to within an eighth of a turn, then a short series.
+FN float bob_wave(float v, int quarter) {
+    float k = floor(v * 0.636619772f + 0.5f);
+    float r = ((v - k * 1.5703125f) - k * 4.837512969970703125e-4f) - k * 7.54978995489188216e-8f;
+    int q = int(k) + quarter;
+    float s = r * r;
+    float a = ((-1.9515295891e-4f * s + 8.3321608736e-3f) * s - 1.6666654611e-1f) * s * r + r;
+    float b = ((2.443315711809948e-5f * s - 1.388731625493765e-3f) * s + 4.166664568298827e-2f) * s * s
+            - 0.5f * s + 1.0f;
+    float w = (q & 1) ? b : a;
+    return (q & 2) ? -w : w;
+}
+FN float sin(float v) { return bob_wave(v, 0); }
+FN float cos(float v) { return bob_wave(v, 1); }
+
+FN float exp(float v) {
+    v = clamp(v, -103.0f, 88.72283f);
+    float k = floor(v * 1.44269504f + 0.5f);
+    float r = (v - k * 0.693359375f) + k * 2.12194440e-4f;
+    float p = ((((1.9875691500e-4f * r + 1.3981999507e-3f) * r + 8.3334519073e-3f) * r
+                + 4.1665795894e-2f) * r + 1.6666665459e-1f) * r + 5.0000001201e-1f;
+    p = p * r * r + r + 1.0f;
+    // Two factors: 2^k alone can lie outside the range of a float.
+    int i = int(k), h = i >> 1;
+    return p * as_type<float>((h + 127) << 23) * as_type<float>((i - h + 127) << 23);
+}
+FN float log(float v) {
+    if (v <= 0.0f) return -__builtin_huge_valf();
+    int bits = as_type<int>(v);
+    int e = (bits - 0x3f3504f3) >> 23;  // so that the rest is within sqrt(1/2) to sqrt(2)
+    float m = as_type<float>(bits - e * 0x800000) - 1.0f, z = m * m, k = float(e);
+    float p = (((((((7.0376836292e-2f * m - 1.1514610310e-1f) * m + 1.1676998740e-1f) * m
+                - 1.2420140846e-1f) * m + 1.4249322787e-1f) * m - 1.6668057665e-1f) * m
+                + 2.0000714765e-1f) * m - 2.4999993993e-1f) * m + 3.3333331174e-1f;
+    return ((p * m * z - k * 2.12194440e-4f) - 0.5f * z + m) + k * 0.693359375f;
+}
+// For v >= 0, which is all the shaders ask for.
+FN float pow(float v, float p) { return v <= 0.0f ? (p == 0.0f ? 1.0f : 0.0f) : exp(p * log(v)); }
+FN float atan2(float y, float x) {
+    float ax = abs(x), ay = abs(y);
+    float a = min(ax, ay) / max(max(ax, ay), 1e-37f);
+    // Past tan(22.5 degrees), from the 45 degree line.
+    bool far = a > 0.41421356f;
+    float t = far ? (a - 1.0f) / (a + 1.0f) : a, s = t * t;
+    float r = (((8.05374449538e-2f * s - 1.38776856032e-1f) * s + 1.99777106478e-1f) * s
+               - 3.33329491539e-1f) * s * t + t;
+    if (far) r += 0.785398163397448f;
+    if (ay > ax) r = 1.57079632679489662f - r;
+    if (as_type<int>(x) < 0) r = M_PI_F - r;
+    return copysign(r, y);
+}
+
+// ---- The same for vectors.
+#define MAP2(f) FN float2 f(float2 v) { return float2(f(v.x), f(v.y)); }
+#define MAP3(f) FN float3 f(float3 v) { return float3(f(v.x), f(v.y), f(v.z)); }
+MAP2(abs) MAP2(floor) MAP2(fract) MAP2(saturate)
+MAP3(abs) MAP3(floor) MAP3(fract) MAP3(saturate) MAP3(sqrt) MAP3(exp) MAP3(log)
+FN float2 min(float2 a, float2 b) { return float2(min(a.x, b.x), min(a.y, b.y)); }
+FN float2 max(float2 a, float2 b) { return float2(max(a.x, b.x), max(a.y, b.y)); }
+FN float3 min(float3 a, float3 b) { return float3(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)); }
+FN float3 max(float3 a, float3 b) { return float3(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)); }
+FN uint2 min(uint2 a, uint2 b) { return uint2(min(a.x, b.x), min(a.y, b.y)); }
+FN float2 clamp(float2 v, float2 lo, float2 hi) { return min(max(v, lo), hi); }
+FN float3 clamp(float3 v, float3 lo, float3 hi) { return min(max(v, lo), hi); }
+FN float3 pow(float3 v, float3 p) { return float3(pow(v.x, p.x), pow(v.y, p.y), pow(v.z, p.z)); }
+FN float3 mix(float3 a, float3 b, float3 t) { return a + (b - a) * t; }
+FN float dot(float2 a, float2 b) { return a.x * b.x + a.y * b.y; }
+FN float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+FN float length(float2 v) { return sqrt(dot(v, v)); }
+FN float length(float3 v) { return sqrt(dot(v, v)); }
+FN float3 cross(float3 a, float3 b) {
+    return float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+
+struct float3x3 {
+    float3 c[3];
+    FN constexpr float3x3(float3 a, float3 b, float3 d) : c{a, b, d} {}
+};
+FN float3 operator*(const float3x3 &m, float3 v) { return m.c[0] * v.x + m.c[1] * v.y + m.c[2] * v.z; }
+FN float3x3 transpose(const float3x3 &m) {
+    return float3x3(float3(m.c[0].x, m.c[1].x, m.c[2].x), float3(m.c[0].y, m.c[1].y, m.c[2].y),
+                    float3(m.c[0].z, m.c[1].z, m.c[2].z));
+}
+
+namespace metal {}
+namespace raytracing {}

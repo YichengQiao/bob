@@ -1,0 +1,11 @@
+# A coat in falling snow at dusk: flakes, blown snow, and a lamp with a halo in lit fog.
+ground = box(12,12,0.1,at=(0,3,-0.05)) | mat("snow", color=(0.9,0.92,0.95), roughness=0.9)
+body = sphere(0.3, segs=40, at=(0,0,0.32)) | mat("coat", color="#8a5a30", wear=0) | fur(length=0.06, clump=0.4)
+post = cyl(0.03,1.6,at=(0.7,0.6,0.8),segs=12) | mat("rubber")
+lamp = sphere(0.09,at=(0.7,0.6,1.65),segs=16,rings=8) | mat(emissive=(1,0.7,0.4), emission=20)
+light("point", at=(0.7,0.5,1.65), power=60, color=(1,0.7,0.4), size=0.08)
+sun((0.4,0.5,-0.4), strength=0.3)
+world(color=(0.05,0.07,0.12))
+snow(1.5, wind=(3,0,0))
+camera((0.6,-3,0.9), (0.15,0,0.6), fov=36)
+render(size=(640,360), spp=64, fps=24)

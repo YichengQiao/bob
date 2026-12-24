@@ -230,6 +230,14 @@ p = pose(r, move=(%s,0,0))
             self.assertLess(off[0], 1e-4)
             self.assertGreater(off[1], 0.01)
 
+    def test_a_gust_blows_only_when_it_does(self):
+        # The wind stops at 0.25 s. What it did shows after that, and at any rate the same.
+        gust = "stiffness=1,damping=0.05,wind=((20 if t<0.25 else 0),0,0)"
+        g, h, still = (Glb(JIG % (n, n, "0", a)) for n, a in ((12, gust), (24, gust), (12, "stiffness=1,damping=0.05")))
+        top = lambda q: [p for k in (6, 8, 10) for p in q.skin("x", k / 12)]
+        self.assertLess(max(map(far, top(g), top(h))), 1e-3)
+        self.assertGreater(max(map(far, top(g), top(still))), 0.1)
+
     def test_lags_overshoots_and_settles(self):
         g = Glb(JIG % (60, 30, self.move, "damping=0.15"))
         self.assertEqual(g.errors, [])

@@ -1,0 +1,5 @@
+# handmade case: grid_order; A bore in a long concave outline exercises both grid searches.
+# check: all *
+def r(a) = 1 + 0.135*cos(5*a)
+def outline(n, s) = [(s*r(2*pi*i/n)*cos(2*pi*i/n), s*r(2*pi*i/n)*sin(2*pi*i/n)) for i in range(n)]
+p = extrude2d(outline(1024, 1), 0, 1) | cut(cyl(0.23, 2, at=(0,0,0.5), segs=96))

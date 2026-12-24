@@ -1,0 +1,6 @@
+# Straight alpha: no ground, no sky behind, the sky still lights the parts. Rounded edges, worn and dirty.
+base = box(1.4,1,0.3,z0=0) | mat("copper", wear=0.8, dirt=0.8, round=0.04)
+ring = torus(0.35,0.1,segs=8,at=(0,0,0.5)) | mat("fabric", color=(0.2,0.3,0.7))
+light("point", at=(-1,-2,2), power=150)
+camera((1.2,-2.6,1.5), (0,0,0.3), fov=38)
+render(size=(640,360), spp=64, transparent=true)

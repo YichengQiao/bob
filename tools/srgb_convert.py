@@ -145,7 +145,10 @@ def main(argv):
     files = [a for a in argv if a != "--check"]
     todo = 0
     for f in files:
-        text = open(f, encoding="utf-8").read()
+        # newline="" keeps the file's own line endings: text mode would turn CRLF
+        # into LF on the way in and the platform's ending on the way out.
+        with open(f, encoding="utf-8", newline="") as source:
+            text = source.read()
         if MARK in text:
             continue
         new, warns = convert(text, f)
@@ -157,9 +160,11 @@ def main(argv):
             todo += 1
             print(f)
             continue
+        eol = "\r\n" if "\r\n" in text else "\n"
         if not new.endswith("\n"):
-            new += "\n"
-        open(f, "w", encoding="utf-8").write(new + MARK + " (tools/srgb_convert.py)\n")
+            new += eol
+        with open(f, "w", encoding="utf-8", newline="") as target:
+            target.write(new + MARK + " (tools/srgb_convert.py)" + eol)
     return 1 if check and todo else 0
 
 

@@ -21,7 +21,7 @@ fn add(q: &mut Quadric, r: &Quadric) {
     let mut i = 0;
     while i < 11 {
         q[i] += r[i];
-        i += 1;
+        i = i.up();
     }
 }
 
@@ -175,7 +175,7 @@ impl Work {
                 }
                 y = y.plus(1);
             }
-            z = z.plus(1);
+            z = z.up();
         }
         if i == NONE { sort_dedup_u32(out); }
     }
@@ -266,7 +266,6 @@ impl Work {
     /// Merges v into u if the edge between them still has cost c, and gives the number of
     /// triangles lost: none, with nothing changed, if that would change the topology, turn a
     /// face over or, with `keep`, move the shape too far.
-    #[inline(never)]
     fn collapse(&mut self, u: u32, v: u32, c: u64, s: &mut Lists) -> usize {
         let (cost, p) = self.best(u, v);
         // The cost is the squared distance to the planes there times their weights.
@@ -301,14 +300,13 @@ impl Work {
 
     /// Each side at corner u of each triangle there gives u the plane of the triangle, weighted
     /// by its area, and, if the side is open or sharp, a plane along it square to the triangle.
-    #[inline(never)]
     fn weigh(&mut self, u: u32, s: &mut Lists) {
         self.near(u, u, s);
         let mut j = 0;
         while j < s.fan.len().times(3) {
             let i = *s.fan.at(j / 3);
             let w = *self.tri(i).at(j % 3);
-            j = j.plus(1);
+            j = j.up();
             if w == u { continue; }
             let d = self.p(w).sub(self.p(u));
             let n = self.normal(i, NONE, NONE, d);
@@ -340,7 +338,7 @@ impl Work {
         let mut n = 0u32;
         self.boxes.clear();
         self.n = 1;
-        while self.n < 48 && self.n.times(self.n).times(self.n) < self.ts.len() { self.n = self.n.plus(1); }
+        while self.n < 48 && self.n.times(self.n).times(self.n) < self.ts.len() { self.n = self.n.up(); }
         discard(std::mem::replace(&mut self.cells, lists(self.n.times(self.n).times(self.n))));
         let mut none = Vec::new();
         discard(std::mem::replace(&mut self.fans, lists(self.ps.len())));
@@ -353,9 +351,9 @@ impl Work {
                 let b = self.span(n);
                 self.boxes.put(b);
                 self.cells(b, n, &mut none);
-                n = n.plus(1);
+                n = n.up();
             }
-            i = i.plus(1);
+            i = i.up();
         }
         discard(none);
         self.ts.truncate(n as usize);
@@ -363,7 +361,6 @@ impl Work {
 
     /// Goes over the edges from the cheapest until at most `goal` triangles are left. After
     /// the first part of them it sorts them again, as long as that helps. True if it is stuck.
-    #[inline(never)]
     fn run(&mut self, goal: usize) -> bool {
         let mut s = Lists { fan: Vec::new(), ring: Vec::new(), near: Vec::new(), es: Vec::new(), ks: Vec::new() };
         self.index();
@@ -382,6 +379,7 @@ impl Work {
             while (u as usize) < self.ps.len() {
                 self.near(u, u, &mut s);
                 for w in &s.ring {
+                    calm();
                     if *w > u {
                         s.es.put(pkey(u, *w));
                         s.ks.put(fkey(self.best(u, *w).0));
@@ -401,7 +399,6 @@ impl Work {
             discard(order);
             self.index();
         }
-        discard(s);
         left > goal
     }
 }
@@ -418,18 +415,18 @@ pub fn decimate(m: &mut Mesh, ratio: Real, faces: Real, from: &mut Vec<u32>) -> 
     let (lo, hi) = m.bbox();
     let size = hi.sub(lo).len();
     if !(ratio > rl(0.0) && ratio <= rl(1.0) && (faces.is_nan() || faces >= rl(0.0) && faces.is_finite()) && size > rl(0.0) && size.is_finite()) {
-        return Err(st("decimate: needs a part and 0 < ratio <= 1 or faces=N"));
+        return Err(t!("decimate: needs a part and 0 < ratio <= 1 or faces=N").text());
     }
     let (ps, ts) = m.tri_mesh();
     let goal = if faces.is_nan() { (fmax(ratio, rl(0.05)) * ts.len().f64()).round() } else { faces };
     let goal = fmax(goal, rl(4.0)).to_usize();
     let qs = blank(ps.len());
-    let mut g = Work { from: iota32(ps.len().u32()), ps, qs, fans: Vec::new(), ts, boxes: Vec::new(), cells: Vec::new(), n: 1, lo, ext: hi.sub(lo).max(V3::splat(rl(1e-9))), size, lim: size * size * if keep { 1e-5 } else { 1e-4 }, keep, far: false };
+    let mut g = Box::new(Work { from: iota32(ps.len().u32()), ps, qs, fans: Vec::new(), ts, boxes: Vec::new(), cells: Vec::new(), n: 1, lo, ext: hi.sub(lo).max(V3::splat(rl(1e-9))), size, lim: size * size * if keep { 1e-5 } else { 1e-4 }, keep, far: false });
     let n = g.ts.len();
     let mut stuck = n > goal && g.run(goal);
     let mut lost = false;
     if g.ts.len() < n {
-        let old = m.clone();
+        let old = m.dup();
         for (i, fan) in g.from.iter().zip(g.fans.iter()) {
             if !fan.is_empty() { from.put(*i); }
         }
@@ -440,7 +437,7 @@ pub fn decimate(m: &mut Mesh, ratio: Real, faces: Real, from: &mut Vec<u32>) -> 
         lost = g.far || ((m.volume() - old.volume()).abs() > 0.05 * old.volume().abs() && is_watertight(&old));
         if lost && keep {
             // Thin all over, so that little is much.
-            *m = old;
+            *m = *old;
             *from = iota32(m.verts.len().u32());
             (stuck, lost) = (true, false);
         }

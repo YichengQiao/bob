@@ -1,0 +1,3 @@
+# handmade case: nurbs_weight_count; a weight list shorter than the point list is an error, not padded
+# check: error eval
+p = tube(nurbs([(0,0,0), (1,0,1), (2,0,0)], weights=[1, 2]), r=0.1)

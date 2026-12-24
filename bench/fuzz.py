@@ -41,7 +41,7 @@ MEM_LIMIT = int(os.environ.get("FUZZ_MEM_MB", "800")) << 20
 
 def _limit():
     # Runaway booleans can allocate gigabytes; cap each engine process.
-    if resource is not None:
+    if sys.platform == "linux":  # macOS has no such limit
         resource.setrlimit(resource.RLIMIT_AS, (MEM_LIMIT, MEM_LIMIT))
 
 

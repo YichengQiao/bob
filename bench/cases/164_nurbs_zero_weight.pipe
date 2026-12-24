@@ -1,0 +1,3 @@
+# handmade case: nurbs_zero_weight; weights must be positive: whether a zero divides by zero would depend on where the samples fall (these miss it), so it is always an error
+# check: error eval
+p = tube(nurbs([(0,0,0), (1,0,1), (2,0,0), (3,0,1), (4,0,0)], degree=2, segs=4, weights=[1, 1, 0, 1, 1]), r=0.1)

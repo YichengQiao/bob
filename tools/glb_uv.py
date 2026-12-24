@@ -85,7 +85,7 @@ def bob_axes(v):
 
 def box_uv(p, n, scale):
     """The plane n faces most, as in render.rt `tri`; v flipped for glTF's top-left origin."""
-    ax, ay, az = (abs(c) for c in n)
+    ax, ay, az = abs(n[0]), abs(n[1]), abs(n[2])
     if ax >= ay and ax >= az:
         u, v = p[1], p[2]
     elif ay >= az:

@@ -3,8 +3,8 @@
 check and render with Bob. One file, Python 3.8+ standard library only.
 
 It speaks MCP over stdio (newline-delimited JSON-RPC 2.0) and runs the `bob` command found
-on PATH, or the one $BOB names. On macOS and Windows the Bob installers set up a `bob` that
-runs through Docker or WSL; this server finds it the same way (bob.cmd on Windows).
+on PATH, or the one $BOB names. On Windows that is bob.exe, or an installer's bob.cmd that
+runs Bob in WSL; elsewhere it may be a script that runs Bob in Docker.
 
 Both protocol eras are served: the stateless 2026-07-28 revision (server/discover, version in
 each request's _meta) and the initialize handshake of 2025-11-25 and earlier.
@@ -166,6 +166,10 @@ def find_bob():
         m = re.search(r"wsl(?:\.exe)?\s+-e\s+sh\s+-c\s+\"[^\r\n]*?\bexec\s+(\S+)\s", text, re.I)
         if m:
             return ["wsl.exe", "-e", "sh", "-c", 'exec %s "$@"' % m.group(1), "bob"], "wsl"
+        # Where bob.exe is installed, bob.cmd only starts it.
+        exe = os.path.join(os.path.dirname(path), "bob.exe")
+        if "%~dp0bob.exe" in text and os.path.isfile(exe):
+            return [exe], "native"
         return [path], "cmd"
     return [path], "native"
 
@@ -653,6 +657,8 @@ def tool_batch(args, job):
     sets = args.get("sets") or []
     if not isinstance(sets, list):
         raise ToolError("sets must be a list")
+    if args.get("out"):
+        raise ToolError("a batch writes with out_dir and ext, not out")
     cwd = work_dir(args)
     _, mode = find_bob()
     # --json: Bob prints JSON for a batch, but a lone script with no variants or
@@ -712,13 +718,13 @@ def tool_batch(args, job):
     head = "%d/%d ok" % (good, n)
     if exts:
         where = os.path.normpath(os.path.join(cwd, out_dir)) if out_dir else cwd
-        head += "; files: %s/<name>.%s" % (where, "|".join(exts))
+        head += "; files: " + os.path.join(where, "<name>." + "|".join(exts))
     body = [head] + ([err.strip()] if err.strip() else []) + [json.dumps(x, separators=(",", ":")) for x in lines]
     return [text("\n".join(body))], good < n
 
 
 def tool_eval(args, job):
-    if args.get("scripts") is not None or args.get("sets") is not None or args.get("out_dir") is not None:
+    if any(args.get(k) is not None for k in ("scripts", "sets", "out_dir")) or args.get("ext"):
         return tool_batch(args, job)
     script = get_str(args, "script", True)
     cwd = work_dir(args)

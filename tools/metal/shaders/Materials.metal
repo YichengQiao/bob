@@ -121,33 +121,87 @@ inline float2 mat_planks(thread float3 &p, float width, float fp) {
     return glued ? float2(0.88f + 0.24f*h, 0.25f*gap) : float2(0.8f + 0.35f*h, gap);
 }
 
-// Filter individual panes into office runs, then an averaged facade as the footprint grows.
-inline void mat_windows(const device RawMat &m, float3 p, float3 n, float fp, thread Mat &out) {
+// Another number from 0 to 1 out of the one that mat_hash gave: again() in render.rt.
+inline float mat_again(float x) { return fract(x * 61.0f); }
+
+// Bricks at q in pattern space, each with its own tone and a little askew: brick() in render.rt.
+inline void mat_brick(const device RawMat &m, float3 q, float s, float v, float far,
+                      thread float3 &base, thread float3 &lean) {
+    float row = floor(q.z);
+    float a = mat_hash(long(floor((q.x + row)*0.5f)), long(floor((q.y + row)*0.5f)), long(row));
+    float b = mat_again(a), near = 1.0f - far;
+    float k = s >= 1.0f ? 0.5f + v : b > 0.95f ? 0.7f : 0.86f + 0.24f*a;
+    s = min(s + 0.12f*b, 1.0f);
+    base = mix(m.color.xyz, m.secondary.xyz, s*near + 0.2f*far) * (k*near + far);
+    lean = float3(a - 0.5f, b - 0.5f, a - b) * (near*0.05f);
+}
+
+// Patches, rain streaks from the top and dirt at the foot of a wall: grime() in render.rt.
+inline float mat_grime(float3 p, float up, float down, float3 n, float k) {
+    float v = mat_noise(p*0.4f).w - 0.5f, t = -0.6f*v;
+    if (abs(n.z) < 0.5f) {
+        float s = smoothstep(0.45f, 0.9f, mat_noise(p*float3(3.0f, 3.0f, 0.15f)).w);
+        t += 0.55f*s*(0.25f + 1.0f/(1.0f + down*down)) + 0.4f*(1.0f - smoothstep(0.0f, 1.5f, up + 2.0f*v));
+    }
+    return 1.0f - k*t;
+}
+
+// Whether o lies in the pane `half_` of floor `fl`: open() in render.rt.
+inline bool mat_open(float2 o, float fl, float half_) {
+    float up = o.y - fl;
+    return abs(o.x*2.0f - half_ - 0.5f) < 0.47f && up < 1.0f && up > (fl > 0.0f ? 0.3f : 0.05f);
+}
+
+// What a ray meets in the room behind the glass: its colour by day and its light: inside() in render.rt.
+inline float2 mat_inside(float2 o, float2 e, float wide, float bay, float r) {
+    bool up = e.y > 0.0f;
+    float tu = ((e.x > 0.0f ? wide : 0.0f) - o.x) / e.x, tv = ((up ? 0.96f : 0.1f) - o.y) / e.y;
+    float t = min(min(tu, tv), 1.0f + 1.5f*r), shade = 0.45f + 0.35f*r;
+    if (t == tv) {
+        shade = up ? 0.75f : 0.2f;
+        if (up && max(abs(fract((o.x + e.x*t)*bay*2.0f) - 0.5f)*3.0f, abs(fract(t*1.6f) - 0.5f)) < 0.36f) shade = 5.0f;
+    }
+    float deep = 0.25f + 0.4f*mat_again(r);
+    float k = mat_again(floor((o.x + e.x*deep)*bay*5.0f)*0.0137f + r);
+    if (t > deep && o.y + e.y*deep < 0.13f + 0.25f*k*k) {
+        t = deep;
+        shade = 0.1f + 0.4f*mat_again(k);
+    }
+    return float2(min(shade, 1.0f)*0.4f/(1.0f + 4.0f*t*t), shade*(0.4f + 0.8f*max(o.y + e.y*t, 0.0f)));
+}
+
+// A wall of windows with rooms behind them, on the wall colour in out.base: windows() in render.rt.
+// Sets colour and light, and gives how much of it is glass.
+inline float mat_windows(const device RawMat &m, float3 p, float3 n, float3 d, float fp,
+                         thread Mat &out, thread float3 &lean) {
     bool side = abs(n.x) > abs(n.y);
-    float scale = m.secondary.w;
-    float2 uv = float2(side ? p.y : p.x, p.z) * scale;
-    float2 loc = fract(uv);
-    long2 cell = long2(floor(uv));
-    long face = long(m.tex.x*7.3f + m.tex.y*3.1f + copysign(5.0f, side ? n.x : n.y));
+    float scale = m.secondary.w, bay = m.pattern.y > 0.0f ? m.pattern.y : 1.0f;
+    float deep = max(-dot(d, n), 0.05f);
+    float2 o = float2((side ? p.y : p.x)/bay, p.z + m.tex.w)*scale;
+    float2 e = float2((side ? d.y : d.x)/bay, d.z)/deep + 1e-9f;
+    float fl = floor(o.y), half_ = floor(o.x*2.0f);
+    bool hole = mat_open(o, fl, half_);
+    o += e*0.03f;
+    float gl = hole && mat_open(o, fl, half_) ? 1.0f : 0.0f;
+    long f = long(m.tex.x*7.3f + m.tex.y*3.1f + copysign(5.0f, side ? n.x : n.y));
     float lit = m.emission.w > 0.0f ? m.emission.w : 0.5f;
-    long group = long(floor(uv.x / floor(2.0f + 7.0f*mat_hash(cell.y, face, 7))));
-    bool on = mat_hash(group, cell.y, face) < lit || mat_hash(cell.y, face, 3) < lit*0.3f;
-    float hb = mat_hash(group, cell.y, face + 1);
-    float bright = 0.15f + 0.85f*hb*hb*hb;
-    bool glass = loc.x > 0.1f && loc.x < 0.9f && loc.y > 0.3f;
-    float a1 = smoothstep(0.3f, 1.5f, fp*scale), a2 = smoothstep(1.5f, 6.0f, fp*scale);
-    float hw = mat_hash(cell.x, cell.y, face);
-    float detail = on && glass && hw > 0.1f ? bright*(0.75f + 0.35f*loc.y)*(0.6f + 0.4f*hw) : 0.0f;
-    float run = on ? bright*0.56f*0.73f : 0.0f;
-    float average = (lit + (1.0f - lit)*lit*0.3f) * 0.36f*0.56f*0.73f;
-    float intensity = mix(mix(detail, run, a1), average, a2);
-    float3 tint = mix(float3(1.0f, 0.72f, 0.45f), float3(0.82f, 0.92f, 1.0f),
-                      0.7f*mat_hash(face, 1, 2) + 0.3f*mat_hash(group, cell.y, 5));
-    out.emit = m.emission.xyz * tint * intensity;
-    float pane = mix(glass ? 1.0f : 0.0f, 0.56f, a1);
-    out.base = mix(m.color.xyz, m.secondary.xyz, pane);
-    out.metallic = mix(out.metallic, 0.6f, pane);
-    out.rough = mix(out.rough, 0.05f, pane);
+    float all = mat_hash(long(fl), f, 7);
+    float wide = floor(1.0f + 5.0f*all), g = floor(o.x/wide);
+    float on = mat_hash(long(g), long(fl), f), r = mat_again(on);
+    float bright = on < lit || mat_again(all) < lit*0.3f ? 0.2f + 0.8f*r*r : 0.0f;
+    float h = mat_hash(long(half_), long(fl), f);
+    float x = (h - 0.5f)*0.016f + (o.x*2.0f - half_ - 0.5f)*0.006f;
+    o -= float2(g*wide, fl);
+    float2 seen = fl > 0.0f && 1.0f - o.y < 0.68f*r + 0.45f*h - 0.54f ? float2(0.45f, 0.35f) : mat_inside(o, e, wide, bay, r);
+    float a = smoothstep(0.05f, 0.7f, fp);
+    gl *= 1.0f - a;
+    float light = bright*(seen.y*gl + 0.37f*a), c = seen.x*gl + 0.05f*a;
+    gl += 0.64f*a;
+    float t = 0.4f*mat_again(float(f)*0.017f) + 0.5f*mat_again(r);
+    out.base = out.base*((1.0f - gl)*(hole ? 0.5f : 1.0f)) + m.secondary.xyz*(c*5.0f);
+    out.emit = m.emission.xyz*float3(1.0f - 0.18f*t, 0.72f + 0.2f*t, 0.45f + 0.55f*t)*light;
+    lean = float3(x, x, (mat_again(h) - 0.5f)*0.016f)*gl;
+    return gl;
 }
 
 // Bob repeats each photo tile but clamps bilinear taps at that tile's border.
@@ -175,6 +229,37 @@ inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
     if (weight.y > 1e-3f) c += weight.y * mat_texel(im, p.xz, pixels);
     if (weight.z > 1e-3f) c += weight.z * mat_texel(im, p.xy, pixels);
     return c / max(weight.x + weight.y + weight.z, 1e-12f);
+}
+
+// Where a picture lies on a surface by its UVs, as Ctx::uv in render.rt: at.xy the place, at.z how much
+// of the picture a pixel covers (0 = this surface has none), and the ways u and v run.
+struct Sheet { float3 at, u, v; };
+
+inline float3 mat_pixel(ImageInfo im, const device float4 *pixels, uint3 copy, float x, float y) {
+    uint i = copy.x + (uint(y) % copy.z) * copy.y + uint(x) % copy.y;
+    // Past the smallest copy is the smallest.
+    return pixels[im.offset + min(i, max(im.length, 1u) - 1u)].xyz;
+}
+
+// Bilinear lookup of a repeating picture. A copy is where it starts, its width and height.
+inline float3 mat_around(ImageInfo im, const device float4 *pixels, uint3 copy, float2 uv) {
+    float x = fract(uv.x) * float(copy.y) + float(copy.y) - 0.5f;
+    float y = (1.0f - fract(uv.y)) * float(copy.z) + float(copy.z) - 0.5f;
+    return mix(mix(mat_pixel(im, pixels, copy, x, y), mat_pixel(im, pixels, copy, x + 1.0f, y), fract(x)),
+               mix(mat_pixel(im, pixels, copy, x, y + 1.0f), mat_pixel(im, pixels, copy, x + 1.0f, y + 1.0f), fract(x)), fract(y));
+}
+
+inline uint3 mat_smaller(uint3 copy) { return uint3(copy.x + copy.y*copy.z, max(copy.y/2u, 1u), max(copy.z/2u, 1u)); }
+
+// sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers.
+inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
+    if (!im.width || !im.height) return float3(0.0f);
+    float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
+    float n = sheet.at.z * float(max(im.width, im.height));
+    uint3 copy = uint3(0u, im.width, im.height);
+    for (; n >= 2.0f && copy.x < im.length; n *= 0.5f) copy = mat_smaller(copy);
+    float3 c = mat_around(im, pixels, copy, uv);
+    return n > 1.0f ? mix(c, mat_around(im, pixels, mat_smaller(copy), uv), n - 1.0f) : c;
 }
 
 // Match turn() in render.rt. The transpose maps noise gradients back to the part.
@@ -219,14 +304,14 @@ inline void mat_finish(const device RawMat &m, float3 p, float fp, thread Mat &o
 // Pattern space uses the part's bounding-box centre. Texture maps use world space.
 inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
                          float3 d, float fp, const device ImageInfo *info,
-                         const device float4 *pixels) {
+                         const device float4 *pixels, thread const Sheet &sheet) {
     Mat out;
     out.base = m.color.xyz;
     out.emit = m.emission.xyz;
     out.metallic = m.pbr.x;
     out.rough = m.pbr.y;
     uint kind = uint(m.pattern.x);
-    float bump = m.pattern.y;
+    float bump = m.pattern.y, gloss = 0.0f;
     float3 local = pw - m.tex.xyz;
     if (kind) {
         float3 p = local;
@@ -241,8 +326,8 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
         }
         // Keep faces on a cell boundary (e.g. the ground plane) in one cell.
         float3 q = p*scale + 1.234e-4f;
-        float s, stone = 0.0f;
-        float3 grad = 0.0f;
+        float s, stone = 0.0f, far = 0.0f;
+        float3 grad = 0.0f, lean = 0.0f;
         if (kind == SH_GRADIENT) {
             s = saturate(0.5f + 0.5f*p.z / max(m.tex.w, 1e-9f));
         } else if (kind == SH_NOISE || kind == SH_ALPINE) {
@@ -259,6 +344,8 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
             }
         } else if (kind == SH_BRICK) {
             // A flat face on a joint takes the pattern from half a brick further in (pattern_at).
+            // A brick is 2 units long, its height with the joint 0.31 of that.
+            q.z = (p.z*scale + 1.234e-4f)*1.6f;
             q += 0.5f * float3(abs(n) > 0.99999f && fract(q) < 2.5e-4f);
             float4 noise = mat_fbm(q*3.0f, 3);
             grad = noise.xyz * 0.45f;
@@ -282,12 +369,26 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
             out.rough = 0.9f - 0.45f*snow;
         }
         if (m.emission.w > 0.0f) out.emit *= s;
-        if (kind == SH_WINDOWS && abs(n.z) < 0.5f) mat_windows(m, p, n, fp, out);
+        // Lengths go by the pattern of the preset.
+        float sm = scale / (kind == SH_BRICK ? 9.0f : kind == SH_WINDOWS ? 0.3f : 4.0f);
+        if (kind == SH_BRICK) {
+            far = smoothstep(0.3f, 1.5f, fp*scale);
+            mat_brick(m, q, s, stone*3.0f, far, out.base, lean);
+        }
+        if (m.pattern.z > 0.0f && (kind == SH_BRICK || kind == SH_WINDOWS || kind == SH_NOISE)) {
+            out.base *= mat_grime(pw*sm, (p.z + m.tex.w)*sm, (m.tex.w - p.z)*sm, n, m.pattern.z);
+        }
+        if (kind == SH_WINDOWS && abs(n.z) < 0.5f) {
+            gloss = mat_windows(m, p, n, d, fp*scale, out, lean);
+            out.metallic *= 1.0f - gloss;
+            out.rough = mix(out.rough, 0.03f, gloss);
+        }
+        if (any(lean != 0.0f)) n = unit(n + lean);
         if (kind == SH_MARBLE || kind == SH_WOOD) {
             out.rough = clamp(out.rough + (s - 0.5f)*0.1f, 0.02f, 1.0f);
         }
         // The grain of wood is too fine to be felt from afar, or in light scattered from it.
-        if (bump > 0.0f && (kind != SH_WOOD || fp*scale < 0.2f)) {
+        if (bump > 0.0f && kind != SH_WINDOWS && (kind != SH_WOOD || fp*scale < 0.2f)) {
             float safeScale = max(scale, 1e-3f);
             float e = 0.025f / safeScale;
             float3 g;
@@ -305,7 +406,7 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
                 }
             }
             if (along) g = ax*g.x + ay*g.y + az*g.z;
-            n = unit(n - (g - n*dot(g, n))*(bump*0.02f / safeScale * scale));
+            n = unit(n - (g - n*dot(g, n))*((1.0f - far)*bump*0.02f / safeScale * scale));
         }
     }
 
@@ -323,31 +424,39 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
         out.rough += m.edge.w*0.3f*smoothstep(0.3f, 0.85f, sm);
     }
 
-    float tile = max(m.pattern.w, 1e-3f);
+    // Pictures: by the UVs of the surface if it has them, else boxed.
+    float tile = m.pattern.w < 0.0f ? 1.0f : max(m.pattern.w, 1e-3f);
+    bool laid = sheet.at.z > 0.0f;
+#define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
+    uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
     if (m.images.x > 0) {
-        float3 c = mat_photo(info[m.images.x-1], pixels, pw, 0.0f, n, tile);
+        float3 c = LOOK(m.images.x, float3(0.0f));
         out.base = c * m.color.xyz;
         out.emit *= c;
     }
     if (m.images.y > 0) {
-        out.rough = lum(mat_photo(info[m.images.y-1], pixels, pw, 0.0f, n, tile));
+        out.rough = lum(LOOK(m.images.y, float3(0.0f)));
     }
-    if (m.images.z > 0 && bump != 0.0f) {
-        ImageInfo im = info[m.images.z-1];
-        float3 t, b;
-        onb(n, t, b);
-        float h = lum(mat_photo(im, pixels, pw, 0.0f, n, tile));
-        float dx = lum(mat_photo(im, pixels, pw, t, n, tile)) - h;
-        float dy = lum(mat_photo(im, pixels, pw, b, n, tile)) - h;
-        n = unit(n - (t*dx + b*dy)*bump);
+    out.clearcoat = saturate(coat > 0u ? lum(LOOK(coat, float3(0.0f))) : m.finish.x);
+    if (tilt > 0u || (m.images.z > 0 && bump != 0.0f)) {
+        float3 t = sheet.u, b = sheet.v;
+        if (!laid) onb(n, t, b);
+        // Slopes along the tangents: of a normal map (OpenGL style, v up), or of the heights.
+        float3 c = LOOK(tilt > 0u ? tilt : m.images.z, float3(0.0f));
+        if (tilt > 0u) {
+            n = unit(n - (t*(0.5f - c.x) + b*(0.5f - c.y)) * ((bump > 0.0f ? bump : 1.0f) / max(c.z - 0.5f, 1e-3f)));
+        } else {
+            float h = lum(c), dx = lum(LOOK(m.images.z, t)) - h, dy = lum(LOOK(m.images.z, b)) - h;
+            n = unit(n - (t*dx + b*dy)*bump);
+        }
     }
+#undef LOOK
     out.metallic = saturate(out.metallic);
     out.rough = clamp(out.rough, 0.02f, 1.0f);
     out.transmission = saturate(m.pbr.z);
     out.ior = max(m.pbr.w, 1.0001f);
     float r = (max(m.pbr.w, 1.0f) - 1.0f) / (max(m.pbr.w, 1.0f) + 1.0f);
-    out.f0 = max(min(1.186f * r * r, 0.04f), r * r);
-    out.clearcoat = saturate(m.finish.x);
+    out.f0 = max(min(1.186f * r * r, 0.04f), r * r) + gloss*0.6f*lum(m.secondary.xyz);
     out.sheen = saturate(m.finish.y);
     out.alpha = saturate(m.color.w);
     out.cc_a = 0.0025f;
