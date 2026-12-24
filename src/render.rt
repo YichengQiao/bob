@@ -4163,7 +4163,8 @@ pub fn visibility(sc: &Scene) -> Visibility {
     let mut found: Vec<(usize, [usize; 4])> = filled(n, (0, [usize::MAX, usize::MAX, 0, 0]));
     let mut dummy = V3::zero();
     let mut st: Stack = [(0, 0, rl(0.0)); 64];
-    let mut y = 0;
+    // An empty BVH has no pair to visit. All counts already start at zero.
+    let mut y = if bvh.tris.is_empty() { h } else { 0 };
     while y < h {
         let py = 1.0 - (rl(y.f64()) + 0.5) / h.f64() * 2.0;
         let mut x = 0;

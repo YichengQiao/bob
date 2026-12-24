@@ -36,6 +36,12 @@ class Visibility(unittest.TestCase):
     def panel(self, y=1, ortho=False):
         return PANEL.format(y=y, ortho=",ortho=true" if ortho else "")
 
+    def test_no_parts(self):
+        for source in ("", "_helper = box(1)\n", "camera((4,3,2),(0,0,0))\n"):
+            with self.subTest(source=source):
+                self.assertEqual(self.visibility(source, "--size", "64x48"),
+                                 {"width": 64, "height": 48, "parts": {}})
+
     def test_repro_button_behind_panel_is_hidden(self):
         vis = self.visibility(self.panel())
         self.assertEqual((vis["width"], vis["height"]), (128, 128))
