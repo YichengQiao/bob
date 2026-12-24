@@ -2045,13 +2045,31 @@ pub fn shell(m0: &Mesh, t: Real, open_top: bool) -> Option<BoxMesh> {
     weld(&mut inner, 1e-6 * fmax(rl(1.0), ihi.to(ilo)));
     // Walls that meet in a notch can pass through one another without a face turning over. The
     // boolean takes the inside of such a surface for outside, or not, by how the part is turned.
-    if pierced(&inner) {
+    let crossed = pierced(&inner);
+    if crossed {
         let clean = untangle(&inner);
         discard(std::mem::replace(&mut inner, clean));
     }
     let out = boolean(m, &inner, Op::Subtract);
     discard(inner);
     discard(split);
+    if crossed {
+        // Subtraction can remove a pinch in the offset. Only check what remains.
+        // split_nonmanifold gives separate fans at a point separate indices,
+        // but a reader welding equal positions joins them again.
+        let mut grid = PGrid::for_weld(tol, out.verts.len());
+        let mut points = room(out.verts.len());
+        for p in &out.verts {
+            grid.join(*p, rl(0.0), &mut points);
+        }
+        let pinched = points.len() != out.verts.len();
+        discard(points);
+        discard(grid);
+        if pinched {
+            discard(out);
+            return None;
+        }
+    }
     Some(out)
 }
 
