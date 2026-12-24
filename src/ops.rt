@@ -310,6 +310,13 @@ fn level_rims(m: &Mesh, es: &Vec<(V3, V3, V3, V3)>, ax: V3, tol: Real) -> &'stat
     if hi > lo + tol { "rims" } else if hi > (a + b) * 0.5 { "top" } else { "bottom" }
 }
 
+/// The point where two chamfers meet on a face. On a prism with room for
+/// both, (a + b) is sin(angle) from each line, not one unit at an oblique corner.
+fn bevel_meet(v: V3, a: V3, b: V3, w: Real, chamfer: bool) -> V3 {
+    let d = if chamfer { w / fmax(a.cross(b).len(), rl(1e-12)) } else { w };
+    v.add(a.add(b).mul(d))
+}
+
 /// Rounds (segs > 1) or chamfers (segs == 1) the selected convex edges by
 /// subtracting a profile prism along each edge.
 pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
@@ -357,6 +364,13 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
             }
         }
     }
+    // Keep the existing limits for short edges and partial selections.
+    // A straight prism may lie on its side. Either the first edge runs along
+    // its axis, or one of the two adjacent faces is a cap.
+    let chamfer = convex && segs == 1 && matches!(sel, "all" | "convex")
+        && es.iter().all(|e| e.0.to(e.1) >= 2.0 * w)
+        && [es[0].2, es[0].3, es[0].1.sub(es[0].0).norm()].iter()
+            .any(|a| es.iter().all(|e| upright(e.2, *a) && upright(e.3, *a)));
     let flat_prism = sharp.iter().all(|e| upright(e.2, ax) && upright(e.3, ax));
     // The z selectors (vertical, horizontal, top, bottom, outer and the rims) start with these letters.
     let prism = matches!(sel.bytes().next(), Some(b'v' | b'h' | b't' | b'b' | b'o' | b'r')) && flat_prism;
@@ -412,7 +426,15 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
             } else if shared == 1 {
                 let f1 = !prism && q.dot(*n1).abs() <= plane_tol;
                 let f2 = !prism && q.dot(*n2).abs() <= plane_tol;
-                let lim = q.len() * 0.5 * if prism { rl(1.0) } else { q.norm().cross(pb.sub(*pa).norm()).len() };
+                // A neighbour going away from the edge meets its extension.
+                // Its projection onto the edge normal can be arbitrarily short.
+                let edge = pb.sub(*pa);
+                let away = chamfer && if near(*qa, *pa, tol) || near(*qb, *pb, tol) {
+                    q.dot(edge) < rl(0.0)
+                } else {
+                    q.dot(edge) > rl(0.0)
+                };
+                let lim = q.len() * 0.5 * if prism || away { rl(1.0) } else { q.norm().cross(edge.norm()).len() };
                 if !f2 || f1 {
                     w1 = fmin(w1, lim);
                 }
@@ -473,9 +495,9 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                         j = j.plus(1);
                     }
                     if dirs.len() == 3 {
-                        let p0 = v.add(dirs[0].add(dirs[1]).mul(w));
-                        let p1 = v.add(dirs[1].add(dirs[2]).mul(w));
-                        let p2 = v.add(dirs[2].add(dirs[0]).mul(w));
+                        let p0 = bevel_meet(v, dirs[0], dirs[1], w, chamfer);
+                        let p1 = bevel_meet(v, dirs[1], dirs[2], w, chamfer);
+                        let p2 = bevel_meet(v, dirs[2], dirs[0], w, chamfer);
                         let mut n = p1.sub(p0).cross(p2.sub(p0));
                         if n.len() > rl(1e-14) {
                             n = n.norm();

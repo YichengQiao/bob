@@ -45,6 +45,21 @@ two = (box(2,2,.2) - box(.3,.3,1) - box(.3,.3,1,at=(.6,.6,0))) | inset(top, .05,
         self.assertAlmostEqual(p["low"]["volume"], .728 - cone(1.9, 2) + cone(.6, .7), places=9)
         self.assertEqual([p[k]["genus"] for k in ("flat", "low", "round", "two")], [1, 1, 1, 2])
 
+    def test_border_after_oblique_chamfer(self):
+        # A chamfer of width .1 leaves room for a .036 border even at the
+        # sloping end. A short edge left by a misplaced corner used to fold.
+        for end in ("", "(3,2.8),"):
+            for turn in ("", " | rot(17,31,42)"):
+                with self.subTest(end=end, turn=turn):
+                    p = self.parts(f"""
+a = extrude2d([(0,0),(4,0),(4,3),{end}(0,2)],0,1){turn} | bevel(all,.1)
+b = a | inset(all,.036)
+""")
+                    for key in ("volume", "surface_area"):
+                        self.assertAlmostEqual(p["a"][key], p["b"][key], places=9)
+                    if not end:
+                        self.assertAlmostEqual(p["b"]["volume"], 9.85440207728443, places=9)
+
     def test_no_room(self):
         for s in ("(box(2,2,.2) - cyl(.3,1)) | inset(top, .36)", "(box(2,2,.2) - cyl(.3,1)) | inset(top, .9)",
                   "(box(2,2,.2) - cyl(.3,1,at=(-.35,0,0)) - cyl(.3,1,at=(.35,0,0))) | inset(top, .06)", "box(1) | inset(top, .6)"):
