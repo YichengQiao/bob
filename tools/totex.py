@@ -77,6 +77,8 @@ def rgbe_rows(im, lut):
 def rgb8(im):
     """The image as 8-bit RGB. Deeper data (16-bit PNGs and the like) is scaled down, not
     clipped: convert("RGB") turns every value over 255 into white."""
+    if im.mode == "RGB":
+        return im
     if im.mode == "F":
         vals = array.array("f", im.tobytes())
         hi = max(vals, default=0.0)
@@ -92,15 +94,20 @@ def rgb8(im):
     return im.convert("RGB")
 
 
+def oriented(path):
+    """Release the source before converting the full-size oriented copy."""
+    # A path lets Pillow memory-map raw grayscale TIFFs using the already
+    # rotated dimensions. A file object keeps the stored row layout intact.
+    with open(path, "rb") as f, Image.open(f) as source:
+        # Radiance has no EXIF orientation tag, so bake it into the pixels.
+        return ImageOps.exif_transpose(source)
+
+
 def main(a):
     if len(a) < 2:
         sys.exit(__doc__)
     cap = int(a[a.index("--max") + 1]) if "--max" in a else 1024
-    # A path lets Pillow memory-map raw grayscale TIFFs using the already
-    # rotated dimensions. A file object keeps the stored row layout intact.
-    with open(a[0], "rb") as f, Image.open(f) as source:
-        # Radiance has no EXIF orientation tag, so bake it into the pixels.
-        im = rgb8(ImageOps.exif_transpose(source))
+    im = rgb8(oriented(a[0]))
     s = min(1.0, cap / max(im.size))
     if s < 1:
         im = im.resize((max(8, round(im.width * s)), max(8, round(im.height * s))), Image.LANCZOS)
