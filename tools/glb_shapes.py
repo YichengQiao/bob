@@ -140,6 +140,26 @@ def partners(base, version):
     return [d for t in range(count) for d in out[t]]
 
 
+def uv_parts(doc, names):
+    """Undo glb_uv's mesh numbering for matching only. A change of slope can make two
+    instances that had the same UVs need different ones, or the other way around."""
+    groups, first, parts = {}, [], []
+    for i, mesh in enumerate(doc.get('meshes', [])):
+        prim = one_part(mesh, names[i])
+        attrs = prim['attributes']
+        key = i
+        if 'TEXCOORD_0' in attrs:
+            shared = tuple(sorted((k, v) for k, v in attrs.items() if k != 'TEXCOORD_0'))
+            key = (names[i], prim['indices'], shared, prim.get('material'))
+        if key not in groups:
+            groups[key] = len(first)
+            first.append(i)
+        parts.append(groups[key])
+    nodes = [(i, n.get('name'), parts[n['mesh']])
+             for i, n in enumerate(doc.get('nodes', [])) if 'mesh' in n]
+    return ([names[i] for i in first], nodes), first, parts
+
+
 def add_shapes(doc, binary, versions, least=1e-6):
     """Give the meshes of `doc` a shape for each (name, doc, binary) that moves them. Returns
     {mesh name: [shape names]}."""
@@ -147,9 +167,17 @@ def add_shapes(doc, binary, versions, least=1e-6):
         raise ValueError('two shapes have one name')
     meshes = doc.get('meshes', [])
     names = [m.get('name', f'mesh {i}') for i, m in enumerate(meshes)]
-    for name, other, _ in versions:
-        if [m.get('name', f'mesh {i}') for i, m in enumerate(other.get('meshes', []))] != names:
-            raise ValueError(f'{name}: not the same parts as the first model')
+    matched = []
+    for name, other, data in versions:
+        actual = [m.get('name', f'mesh {i}') for i, m in enumerate(other.get('meshes', []))]
+        take = range(len(names))
+        if actual != names:
+            base, _, parts = uv_parts(doc, names)
+            version, first, _ = uv_parts(other, actual)
+            if version != base:
+                raise ValueError(f'{name}: not the same parts as the first model')
+            take = [first[i] for i in parts]
+        matched.append((name, other, data, take))
     # glb_uv can give instances separate UVs but shared geometry. Splitting a vertex
     # for a shape must not change the indices or attributes of the next instance.
     uses = Counter(i for mesh in meshes for prim in mesh['primitives']
@@ -167,8 +195,8 @@ def add_shapes(doc, binary, versions, least=1e-6):
         prim = one_part(mesh, names[k])
         pos, nrm, idx = corners(doc, binary, prim)
         moved = []
-        for name, other, data in versions:
-            p, n, _ = corners(other, data, one_part(other['meshes'][k], names[k]))
+        for name, other, data, take in matched:
+            p, n, _ = corners(other, data, one_part(other['meshes'][take[k]], names[k]))
             pair = partners(pos, p)
             if pair is None:
                 raise ValueError(f'{name}: the mesh of {names[k]} is not the same ({len(p) // 3} triangles, was {len(pos) // 3}), so its points have no partners')

@@ -191,6 +191,36 @@ class Shapes(unittest.TestCase):
             for got, want in zip(shown(doc, binary, i, [1]), shown(*bent, i, [])):
                 self.near(got, want)
 
+    def test_a_shape_changes_which_instances_share_uvs(self):
+        def pair(steep):
+            place = (lambda x, y: (x, y, 2 * x)) if steep else flat
+            doc, binary = glb([('panel', sheet(place, 1)[0])], sharp=True)
+            doc['nodes'].append({'mesh': 0, 'translation': [0, 0, 3]})
+            doc['scenes'][0]['nodes'].append(1)
+            self.assertEqual(add_uvs(doc, binary), 2 if steep else 1)
+            return doc, binary
+
+        for steep in (False, True):
+            doc, binary = pair(steep)
+            other, data = pair(not steep)
+            add_shapes(doc, binary, [('turn', other, data)])
+            for a, b in zip(doc['nodes'], other['nodes']):
+                for got, want in zip(shown(doc, binary, a['mesh'], [1]), shown(other, data, b['mesh'], [])):
+                    self.near(got, want)
+
+        other, data = pair(True)
+        other['nodes'].pop()
+        with self.assertRaisesRegex(ValueError, 'not the same parts'):
+            add_shapes(*pair(False), [('turn', other, data)])
+
+        # A second part with the same name but independent geometry is not a UV copy.
+        other, data = pair(True)
+        prim = other['meshes'][1]['primitives'][0]
+        other['accessors'].append(other['accessors'][prim['indices']].copy())
+        prim['indices'] = len(other['accessors']) - 1
+        with self.assertRaisesRegex(ValueError, 'not the same parts'):
+            add_shapes(*pair(False), [('turn', other, data)])
+
     def test_refusals(self):
         def error(*versions):
             doc, binary = glb([('face', sheet(flat)[0])])
