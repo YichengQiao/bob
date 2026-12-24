@@ -171,6 +171,26 @@ car = box(1) | move(6+t,0,0)
             self.assertEqual(doc["accessors"][attrs["TEXCOORD_0"]]["count"],
                              doc["accessors"][attrs["POSITION"]]["count"])
 
+    def test_world_space_instances_keep_their_nodes(self):
+        src = """
+_pin = cyl(1,3,segs=16) | smooth(angle=35)
+inst(_pin, at=[(0,0,0),(5,0,0),(10,0,0)], scale=[(1,1,1),(2,1,1),(1,2,1)])
+"""
+        self.assertEqual(self.export(src, "--scene", "--merge-materials"), self.export(src, "--scene"))
+
+    def test_single_instance_survives_until_reassigned(self):
+        src = """
+a = box(1)
+_b = box(1)
+inst(_b, at=[(2,0,0)])
+c = box(1,at=(4,0,0))
+"""
+        doc = self.export(src, "--scene", "--merge-materials")
+        self.assertEqual([n["name"] for n in doc["nodes"]], ["a", "b_0"])
+        self.assertEqual(doc["nodes"][0]["extras"]["bob_parts"], ["a", "c"])
+        doc = self.export(src + "b_0 = box(2)\n", "--scene", "--merge-materials")
+        self.assertEqual(doc["nodes"][0]["extras"]["bob_parts"], ["a", "b_0", "c"])
+
     def test_last_part_only_export_is_unchanged(self):
         doc = self.export(THREE_STEEL, "--merge-materials")
         self.assertEqual(len(doc["meshes"]), 1)

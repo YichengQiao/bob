@@ -809,7 +809,7 @@ fn batches(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>)
             && normalized_factor(m.mat.alpha) >= rl(1.0) && m.mat.transmission <= rl(0.0)
             && !takes.iter().any(|t| is(&t.name, name) && (!t.path.is_empty() || !t.poses.is_empty()))
             && scene.map_or(true, |s| s.pivot_default == 0 && group_of(&s.tags, name).is_empty()
-                && s.glb_instances.as_ref().and_then(|gs| gs.placements.at(i).as_ref()).is_none()) {
+                && s.glb_instances.as_ref().map_or(true, |gs| matches!(gs.placements.at(i), GlbPart::Plain))) {
             key = material_json(&m.mat, scene, &mut ext, &mut pics);
             if let Some((_, ids)) = out.iter_mut().find(|p| is(&p.0, &key)
                 && m.mat.uv().is_empty() == parts.at(*p.1.at(0)).1.mat.uv().is_empty()) {
@@ -865,7 +865,12 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, scene: Option<&Scene>, takes: &Vec<Take>,
         let part = take.map_or(*part, |t| &t.rest);
         let g = if take.is_some() { "" } else { group_of(tags, name) };
         let base_p = origin(tags, g);
-        let copy = if take.is_some() || path.is_some() { None } else { groups.and_then(|gs| gs.placements.at(original).as_ref()) };
+        let copy = if take.is_some() || path.is_some() { None } else {
+            groups.and_then(|gs| match gs.placements.at(original) {
+                GlbPart::Instance(p) => p.as_ref(),
+                GlbPart::Plain => None,
+            })
+        };
         let default_mode = scene.map_or(0, |s| s.pivot_default);
         let mut pivot = base_p;
         if copy.is_none() && take.is_none() {

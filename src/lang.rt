@@ -921,7 +921,14 @@ pub struct RenderSettings {
 #[derive(Drop)]
 pub struct GlbInstances {
     pub groups: usize,
-    pub placements: Vec<Option<Box<GlbPlacement>>>,
+    pub placements: Vec<GlbPart>,
+}
+
+/// A single copy or one shaded in world space still has its own instance name.
+#[derive(Drop)]
+pub enum GlbPart {
+    Plain,
+    Instance(Option<Box<GlbPlacement>>),
 }
 
 /// Only live parts retain the source mesh. Reassigning a name or calling del
@@ -1106,7 +1113,7 @@ impl Scene {
     }
 
     #[inline(never)]
-    fn set_part(&mut self, name: &str, m: BoxMesh, placement: Option<Box<GlbPlacement>>) {
+    fn set_part(&mut self, name: &str, m: BoxMesh, placement: GlbPart) {
         self.used.retain(|u| !is(u, name));
         let mut i = 0;
         while i < self.parts.len() {
@@ -2189,7 +2196,7 @@ impl Interp {
                                     self.note(cat!(name, w!(" is "), n, t!(" separate pieces: what was added near ("), Fixed(c.x, 3), w!(", "), Fixed(c.y, 3), w!(", "), Fixed(c.z, 3), t!(") does not touch the rest")));
                                 }
                             }
-                            self.scene.set_part(name, mm.dup(), None);
+                            self.scene.set_part(name, mm.dup(), GlbPart::Plain);
                         }
                         self.loose = None;
                         self.set_var(name, mesh_val(mm));
@@ -2209,7 +2216,7 @@ impl Interp {
                         if mm.smooth == rl(0.0) {
                             mm.smooth = self.scene.default_smooth;
                         }
-                        self.scene.set_part("result", mm.dup(), None);
+                        self.scene.set_part("result", mm.dup(), GlbPart::Plain);
                         self.set_var("result", mesh_val(mm));
                         self.note_moved("result");
                     }
@@ -3260,7 +3267,7 @@ impl Interp {
                     };
                     let mut copy = source.transformed(&t);
                     copy.mat.turn(&Mat::euler_deg(*rot.at(i)));
-                    self.scene.set_part(&cat!(base, '_', first.plus(i)), copy, placement);
+                    self.scene.set_part(&cat!(base, '_', first.plus(i)), copy, GlbPart::Instance(placement));
                     i += 1;
                 }
                 discard(source);
