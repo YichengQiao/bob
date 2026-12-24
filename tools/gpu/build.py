@@ -179,6 +179,10 @@ def prepare(work, windows):
     s = re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m: m[0].replace("Metal bridge", "GPU bridge").replace("Metal", "The GPU")
                .replace("bob-metal", "bob-gpu").replace("backend=metal", "backend=gpu"), s)
     (work / "render/gpu.rs").write_text(s, encoding="utf-8")
+    # The bridge renders one moment at a time. Report the same total it uses to finish the picture.
+    edit(work / "render/gpu.rs",
+         ("    let stats = format!(",
+          "    let spp = spp * (super::bridge::MOMENT.get().0 as usize + 1);\n    let stats = format!("))
 
     edit(work / "render.rs",
          ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),

@@ -2,6 +2,7 @@
 BOB_GPU_LIB=target/libstandin.so python3 tools/gpu/test_gpu.py"""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -37,6 +38,17 @@ class Gpu(unittest.TestCase):
                 got.append(unpack(path.read_bytes()))
         off = [(x - y) ** 2 for a, b in zip(*got) for x, y in zip(a, b)]
         self.assertGreater(10 * math.log10(65025 * len(off) / max(sum(off), 1)), least)
+
+    def test_motion_blur_reports_samples_for_the_whole_frame(self):
+        with TemporaryDirectory() as d:
+            # Seven samples round up to three moments of three samples each.
+            for requested, total in ((7, 9), (64, 64)):
+                with self.subTest(spp=requested):
+                    r = subprocess.run([BOB, "render", "--full", "--gpu", "--size", "48x27", "--spp", str(requested),
+                                        "--frames", "1", "--out", Path(d) / "blur.png", HERE / "scenes/blur.pipe"],
+                                       text=True, capture_output=True)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(f"backend=gpu 48x27 spp={total} ", json.loads(r.stdout)["render"])
 
     def test_pictures_by_uvs_under_an_hdri_sky(self):
         # With pictures on by UVs, every picture has its smaller copies behind it, that of the sky too.
