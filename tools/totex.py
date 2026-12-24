@@ -96,7 +96,9 @@ def main(a):
     if len(a) < 2:
         sys.exit(__doc__)
     cap = int(a[a.index("--max") + 1]) if "--max" in a else 1024
-    with Image.open(a[0]) as source:
+    # A path lets Pillow memory-map raw grayscale TIFFs using the already
+    # rotated dimensions. A file object keeps the stored row layout intact.
+    with open(a[0], "rb") as f, Image.open(f) as source:
         # Radiance has no EXIF orientation tag, so bake it into the pixels.
         im = rgb8(ImageOps.exif_transpose(source))
     s = min(1.0, cap / max(im.size))

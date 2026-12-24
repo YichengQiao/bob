@@ -104,6 +104,21 @@ class TextureTests(unittest.TestCase):
                     w, h, body = self.convert(expected, "--max", "16")
                     self.assertTrue(data.endswith(b"-Y %d +X %d\n" % (h, w) + body))
 
+    def test_oriented_grayscale_tiff(self):
+        # Raw grayscale TIFFs can take Pillow's memory-mapped path, unlike RGB JPEGs.
+        with tempfile.TemporaryDirectory() as d:
+            src, out = os.path.join(d, "map.tif"), os.path.join(d, "out.hdr")
+            for mode, step in (("L", 2), ("I;16", 512)):
+                with self.subTest(mode=mode):
+                    im = Image.new(mode, (16, 8))
+                    im.putdata([i * step for i in range(128)])
+                    im.save(src, compression="raw", tiffinfo={274: 6})
+                    main([src, out, "--linear"])
+                    with open(out, "rb") as f:
+                        data = f.read()
+                    w, h, body = self.convert(im.transpose(Image.Transpose.ROTATE_270), "--linear")
+                    self.assertTrue(data.endswith(b"-Y %d +X %d\n" % (h, w) + body))
+
     def test_main_writes_readable_scanlines(self):
         w, h, body = self.convert(Image.new("RGB", (100, 50), (200, 100, 50)))
         self.assertEqual((w, h), (100, 50))
