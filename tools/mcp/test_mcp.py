@@ -502,6 +502,22 @@ def test_preview_edges():
           "png: weight the last pixel by alpha over the full source area")
 
 
+def test_small_preview():
+    m = load_server()
+    for ch in (1, 2, 3, 4):
+        a, b = bytes([42] * ch), bytes([93] * ch)
+        if ch == 4:
+            a, b = a[:3] + b"\xff", b[:3] + b"\xff"
+        rows = [a * 256 + b * 257] * 512
+        check(m.png_shrink(513, 512, ch, rows, 256) == (2, 2, [a + b] * 2),
+              "png: two-column preview for %d channels" % ch)
+    clear = b"\xff\0\0\0"
+    green = b"\0\xff\0\xff"
+    rows = [clear * 256 + green * 256] * 256 + [green * 512] * 256
+    check(m.png_shrink(512, 512, 4, rows, 256) == (2, 2, [bytes(4) + green, green * 2]),
+          "png: tiny preview with transparent and opaque bands")
+
+
 def test_set_values():
     m = load_server()
     check(m.bob_value('a"b') == "'a\"b'", "sets: a value with a double quote uses single quotes")
@@ -674,6 +690,7 @@ def main():
         test_cancel_before_worker_starts()
         test_thin_png_shrink(d)
         test_preview_edges()
+        test_small_preview()
         test_set_values()
         test_fold_copies()
         test_live_waits_for_its_own_script(d)

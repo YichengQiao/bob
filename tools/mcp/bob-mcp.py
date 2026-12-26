@@ -469,12 +469,7 @@ def png_shrink(w, h, ch, rows, k):
     their colour."""
     kx, ky = min(k, w), min(k, h)
     ow, oh = w // kx, h // ky
-    # Fold partial boxes into the last column and row without changing preview dimensions.
-    last_x = (ow - 1) * kx
-    out_full = (ow - 1) * ch
-    full_w = last_x * ch
     step = kx * ch
-    tail_cols = w - last_x
     luts = {}
     opaque_row = b"\xff" * w if ch == 4 else None
     out = []
@@ -484,43 +479,18 @@ def png_shrink(w, h, ch, rows, k):
         bh = len(band)
         area = kx * bh
         half_area = area >> 1
-        tail_area = tail_cols * bh
-        half_tail = tail_area >> 1
-        lut = luts.get(area)
-        if lut is None and area <= 256:
-            lut = bytes((s + half_area) // area for s in range(255 * area + 1))
-            luts[area] = lut
+        # Each map wraps the previous one. Bound the chain even for a tiny
+        # preview, summing large boxes directly like the partial right edge.
+        full = ow - 1 if area <= 64 else 0
+        full_w = full * step
         line = bytearray(ow * ch)
-        if ch == 4 and all(r[3::4] == opaque_row for r in band):
-            # When alpha is 255 everywhere in the band, alpha weighting reduces exactly to a box average.
-            for c in range(3):
-                if ow > 1:
-                    if kx == 2 and bh == 2:
-                        r0, r1 = band
-                        acc = map(
-                            add,
-                            map(add, r0[c:full_w:step], r0[4 + c : full_w : step]),
-                            map(add, r1[c:full_w:step], r1[4 + c : full_w : step]),
-                        )
-                    else:
-                        acc = [0] * (ow - 1)
-                        for r in band:
-                            for j in range(kx):
-                                acc = map(add, acc, r[j * 4 + c : full_w : step])
-                    line[c:out_full:4] = (
-                        bytes(map(lut.__getitem__, acc))
-                        if lut is not None
-                        else bytes((s + half_area) // area for s in acc)
-                    )
-                tail = sum(sum(r[full_w + c :: 4]) for r in band)
-                line[out_full + c] = (tail + half_tail) // tail_area
-            line[3::4] = b"\xff" * ow
-        elif ch == 4:
-            if ow > 1:
-                sa = [0] * (ow - 1)
-                sr = [0] * (ow - 1)
-                sg = [0] * (ow - 1)
-                sb = [0] * (ow - 1)
+        weighted = ch == 4 and not all(r[3::4] == opaque_row for r in band)
+        if full:
+            if area not in luts:
+                luts[area] = bytes((s + half_area) // area for s in range(255 * area + 1))
+            rounded = luts[area].__getitem__
+            if weighted:
+                sa, sr, sg, sb = ([0] * full for _ in range(4))
                 for r in band:
                     for j in range(0, step, 4):
                         aj = r[j + 3 : full_w : step]
@@ -529,30 +499,11 @@ def png_shrink(w, h, ch, rows, k):
                         sg = map(add, sg, map(mul, r[j + 1 : full_w : step], aj))
                         sb = map(add, sb, map(mul, r[j + 2 : full_w : step], aj))
                 sa = list(sa)
-                line[0:out_full:4] = bytes((v + (a >> 1)) // a if a else 0 for v, a in zip(sr, sa))
-                line[1:out_full:4] = bytes((v + (a >> 1)) // a if a else 0 for v, a in zip(sg, sa))
-                line[2:out_full:4] = bytes((v + (a >> 1)) // a if a else 0 for v, a in zip(sb, sa))
-                line[3:out_full:4] = (
-                    bytes(map(lut.__getitem__, sa))
-                    if lut is not None
-                    else bytes((a + half_area) // area for a in sa)
-                )
-            ta = tr = tg = tb = 0
-            for r in band:
-                at = r[full_w + 3 :: 4]
-                ta += sum(at)
-                tr += sum(map(mul, r[full_w::4], at))
-                tg += sum(map(mul, r[full_w + 1 :: 4], at))
-                tb += sum(map(mul, r[full_w + 2 :: 4], at))
-            if ta:
-                th = ta >> 1
-                line[out_full] = (tr + th) // ta
-                line[out_full + 1] = (tg + th) // ta
-                line[out_full + 2] = (tb + th) // ta
-            line[out_full + 3] = (ta + half_tail) // tail_area
-        else:
-            for c in range(ch):
-                if ow > 1:
+                for c, sums in enumerate((sr, sg, sb)):
+                    line[c : full * 4 : 4] = bytes((v + (a >> 1)) // a if a else 0 for v, a in zip(sums, sa))
+                line[3 : full * 4 : 4] = bytes(map(rounded, sa))
+            else:
+                for c in range(min(ch, 3)):
                     if kx == 2 and bh == 2:
                         r0, r1 = band
                         acc = map(
@@ -561,17 +512,34 @@ def png_shrink(w, h, ch, rows, k):
                             map(add, r1[c:full_w:step], r1[ch + c : full_w : step]),
                         )
                     else:
-                        acc = [0] * (ow - 1)
+                        acc = [0] * full
                         for r in band:
                             for j in range(kx):
                                 acc = map(add, acc, r[j * ch + c : full_w : step])
-                    line[c:out_full:ch] = (
-                        bytes(map(lut.__getitem__, acc))
-                        if lut is not None
-                        else bytes((s + half_area) // area for s in acc)
-                    )
-                tail = sum(sum(r[full_w + c :: ch]) for r in band)
-                line[out_full + c] = (tail + half_tail) // tail_area
+                    line[c : full * ch : ch] = bytes(map(rounded, acc))
+        if ch == 4 and not weighted:
+            line[3::4] = b"\xff" * ow
+        for ox in range(full, ow):
+            left = ox * step
+            right = w * ch if ox == ow - 1 else left + step
+            count = (right - left) // ch * bh
+            dest = ox * ch
+            if weighted:
+                ta = tr = tg = tb = 0
+                for r in band:
+                    at = r[left + 3 : right : 4]
+                    ta += sum(at)
+                    tr += sum(map(mul, r[left:right:4], at))
+                    tg += sum(map(mul, r[left + 1 : right : 4], at))
+                    tb += sum(map(mul, r[left + 2 : right : 4], at))
+                if ta:
+                    for c, total in enumerate((tr, tg, tb)):
+                        line[dest + c] = (total + ta // 2) // ta
+                line[dest + 3] = (ta + count // 2) // count
+            else:
+                for c in range(min(ch, 3)):
+                    total = sum(sum(r[left + c : right : ch]) for r in band)
+                    line[dest + c] = (total + count // 2) // count
         out_append(bytes(line))
     return ow, oh, out
 
