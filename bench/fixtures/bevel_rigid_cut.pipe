@@ -1,0 +1,8 @@
+# #155, reduced from seed 32330. Rotate only after the cut, so both bevels
+# start from the same mesh. Both outputs can be watertight and differ in volume.
+# check: inv_r A
+_ring = torus(0.75, 0.25, segs=8, rings=8, at=(-0.5, 0.5, 0.75))
+_tool = cyl(0.5, 0.5, segs=4, axis=y, rot=(-135, -30, -135), at=(-0.75, 0, 0.25)) | radial(4, r=1) | shell(0.02)
+_cut = _ring | cut(_tool)
+A = _cut | bevel(all, 0.05)
+A_r = _cut | rot(0, 0, 90) | bevel(all, 0.05) | rot(0, 0, -90)
