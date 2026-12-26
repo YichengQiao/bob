@@ -46,6 +46,22 @@ class Program(unittest.TestCase):
         self.bob("eval", "--out-dir", "o", p.relative_to(self.dir))
         self.assertEqual(os.listdir(self.dir / "o"), ["St\u00fcck \u65e5\u672c.glb"])
 
+    @unittest.skipIf(WINDOWS, "the Unix build compares file identities")
+    def test_batch_linked_outputs(self):
+        # Different spellings can refer to the same file even after canonicalization.
+        self.script("a.pipe", "a = box(1)")
+        self.script("b.pipe", "b = box(2)")
+        self.bob("eval", "a.pipe", "--out", "a.glb")
+        first = self.dir / "a.glb"
+        expected = first.read_bytes()
+        try:
+            os.link(first, self.dir / "b.glb")
+        except OSError as e:
+            self.skipTest(f"cannot create a hard link here: {e}")
+        report = self.bob("eval", "--out-dir", ".", "a.pipe", "b.pipe", ok=False)
+        self.assertIn("batch already wrote", report)
+        self.assertEqual(first.read_bytes(), expected)
+
     def test_picture(self):
         self.script("a.pipe")
         self.bob("eval", "a.pipe", "--render", "a b.png", "--size", "64x48", "--spp", "4")
