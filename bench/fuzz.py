@@ -430,6 +430,10 @@ def run_script(src, sculta=True, bob=True):
                 # Only a named result is a reference for the whole part, not an empty operand.
                 final = err.startswith(f"line {ln + 1}: invariant violation on '{name}': empty result")
                 dropped[name] = "empty" if final and ln == indices[0] else "unsupported"
+            elif "shell thickness exceeds part dimensions" in err:
+                # Sculta also says this for shell on an empty intersection.
+                # Keep checking Bob's geometry and the parts that depend on it.
+                dropped[name] = "unsupported"
             elif "matched 0 edges" in err or "found no flat top" in err:
                 dropped[name] = "skip"  # Sculta refuses a no-op; Bob treats it as identity
             elif (ln != indices[0] or name.startswith("def ") or "unsupported" in err or

@@ -177,6 +177,22 @@ class Retries(unittest.TestCase):
         self.assertIn("0/1", err)
         self.assertNotEqual(rc, 0)
 
+    def test_shell_size_rejection_keeps_bob_checks(self):
+        # Seeds 138 and 298 pass an empty intersection to shell. Sculta
+        # rejects its size, but Bob still has to satisfy U + I = A + B.
+        volumes = {"A": -13.824, "B": 1, "U": 1, "I": 0}
+        self.bob = {"ok": True, "parts": {k: dict(watertight=True, components=1, genus=0, volume=v)
+                                         for k, v in volumes.items()}}
+        self.responses = iter([{"ok": False, "error": "line 2: | shell(): shell thickness exceeds part dimensions"},
+                               {"ok": False, "error": "line 3: unknown identifier '_wall'"},
+                               {"ok": False, "error": "line 5: unknown identifier 'A'"},
+                               {"ok": False, "error": "line 6: unknown identifier 'A'"},
+                               {"ok": True}])
+        b, s = fuzz.run_script("_empty = box(1) | intersect(box(1, at=(5,0,0)))\n"
+                               "_wall = _empty | shell(0.05, open_top=false)\nA = _wall\nB = box(1)\n"
+                               "U = B | add(A)\nI = B | intersect(A)")
+        self.assertEqual([f[:2] for f in fuzz.check(b, s)], [("iu", "U")])
+
     def test_invalid_shell_stays_invalid_with_material(self):
         self.responses = iter([{"ok": False, "error": "line 1: shell(): offset self-intersects"},
                                {"ok": False, "error": "line 3: unknown identifier '_bad'"}, {"ok": True}])
