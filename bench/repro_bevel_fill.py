@@ -1,7 +1,8 @@
 """Read back the bevels from #155. Set BOB and SCULTA to the two executables.
 
-The translated torus fails on 1.3.1. The other two seeds exercise meshes
-that can regress when a fill is removed. Keep the transform on each primitive.
+On Linux 1.3.1 only the translated torus test fails. Check STL and OBJ
+separately: even a watertight result can fail after export. Seed 31952
+checks volume only, since the unrotated stock mesh already fails readback.
 """
 import json
 import os
@@ -24,6 +25,31 @@ _d = cyl(0.5,1,segs=7,axis=y,at=(0,0,0.75)) {turn}
 _e = _c | add(_d)
 _f = torus(1,0.25,segs=16,rings=4,at=(0.25,0,0.5)) | radial(4,r=0.25) {turn}
 p = _e | intersect(_f) | bevel(all,0.05,2)
+"""
+ARRAY = """\
+_o1 = cyl(0.5, 1, segs=8, axis=z, rot=(80.852, 12.266, -155.695), at=(0.25, 0.75, -0.5)) | rot(0,0,90)
+_o2 = _o1 | shell(0.05)
+_o3 = torus(0.5, 0.2, segs=12, rings=8, rot=(-22.101, 17.546, 34.521), at=(-0.5, 0.25, 0)) | array(3, (0.25, 0, 0)) | rot(0,0,90)
+_o4 = _o2 | add(_o3)
+p = _o4 | bevel(all, 0.1)
+"""
+CONE = """\
+_o1 = cyl(0.75, 1.5, segs=6, axis=z, rot=(-169.449, 83.244, -140.265), at=(-0.25, -0.25, 0))
+_o2 = cone(0.5, 0, 1.5, segs=12, at=(-0.5, 0, -0.25))
+_o3 = _o2 | shell(0.05, open_top=false)
+_o4 = _o1 | add(_o3)
+_o5 = box(0.25, 0.5, 0.5, rot=(0, 0, 30), at=(-0.5, 0, 0.25))
+_o6 = _o4 | cut(_o5)
+p = _o6 | bevel(all, 0.1)
+"""
+SLICE = """\
+_o1 = cyl(0.25, 0.75, segs=12, axis=x, at=(0.75, -0.25, -0.25)){turn}
+_o2 = _o1 | shell(0.1, open_top=false)
+_o3 = box(0.5, 0.25, 0.75, at=(0, -0.25, -0.25)){turn}
+_o4 = _o2 | cut(_o3)
+_o5 = torus(0.5, 0.2, segs=16, rings=4, rot=(0, 30, 180), at=(0.75, -0.25, 0)){turn}
+_o6 = _o4 | intersect(_o5)
+p = _o6 | bevel(all, 0.02)
 """
 
 
@@ -60,6 +86,17 @@ class BevelFill(unittest.TestCase):
         for turn in ("| rot(0,0,90)", "| move(.5,.25,.125)", "| rot(0,0,37)"):
             with self.subTest(turn=turn):
                 self.read_back(SHELL.format(turn=turn))
+
+    def test_12829(self):
+        self.read_back(ARRAY)
+
+    def test_23522(self):
+        self.read_back(CONE)
+
+    def test_31952(self):
+        a = self.evaluate("BOB", SLICE.format(turn=""))
+        b = self.evaluate("BOB", SLICE.format(turn=" | rot(0,0,37)"))
+        self.assertAlmostEqual(b["volume"], a["volume"], delta=a["volume"] * 1e-5)
 
 
 if __name__ == "__main__":
