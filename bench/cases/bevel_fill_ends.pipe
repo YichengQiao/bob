@@ -1,0 +1,6 @@
+# Seed 435, #155. Four concave fills ran back past their other ends.
+# The self-intersecting cutters changed which cuts survived a translation.
+# check: inv_t B
+_m = torus(1, 0.4, segs=16, rings=12, rot=(90, 30, 0), at=(0.25, -0.5, -0.25)) | mirror(x)
+B = _m | bevel(all, 0.05)
+B_t = _m | move(1, 1, 1) | bevel(all, 0.05) | move(-1, -1, -1)
