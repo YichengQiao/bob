@@ -255,9 +255,14 @@ def _check_time(frame, frames, fps):
 
 def _evaluate(source, *, frame=0, frames=None, fps=None):
     _check_time(frame, frames, fps)
-    # Stock Bob exports the GLB at frame zero. Its interpreter resolves variables
-    # before time names, so bind only the two varying values and let Bob divide
-    # as in src/lang.rt. User bindings still take precedence later in the script.
+    # Each OptiX frame needs one scene. Otherwise Bob builds the whole GLB
+    # animation on every call, even evaluating frames we did not ask for.
+    # Named clips set their own local frame counts in the interpreter.
+    if not any(m[0] == "clips" for m in _TOKEN.finditer(source)):
+        if frames and frames > 1:
+            source = f"frames={frames};" + source
+        frames = 1
+    # Bob resolves variables before time names. User bindings still win.
     if frame:
         source = f"frame={frame};t={frame}/fps;" + source
     # Bob only opens textures for its own renderer. Keep the GLB separate

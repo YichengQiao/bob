@@ -61,6 +61,21 @@ class AnimationTests(unittest.TestCase):
                 self.assertEqual(image.mode, "RGB")
                 self.assertEqual(image.getpixel((1, 0)), (100 * k, 40, 20))
 
+    def test_one_frame_does_not_evaluate_the_rest_of_the_clip(self):
+        # Frame 1 is invalid. Neither discovery nor reading frame 0 needs it.
+        script = "render(frames=3, fps=4)\na=box(1-frame,1,1,at=(frames,fps,t))"
+        first = read_scene(None, source=script)
+        self.assertEqual(first["render"]["frames"], 3)
+        np.testing.assert_allclose(first["vertices"].mean(0), [1, 30, 0])
+        scene = read_scene(None, source=script, frame=0, frames=3, fps=4)
+        np.testing.assert_allclose(scene["vertices"].mean(0), [3, 4, 0])
+        with self.assertRaisesRegex(ValueError, "sizes must be positive"):
+            read_scene(None, source=script, frame=1, frames=3, fps=4)
+
+    def test_named_clip_keeps_its_own_length(self):
+        scene = read_scene(None, source='clips(turntable=2)\na=box(1, at=(frames,fps,t))', frames=12, fps=4)
+        np.testing.assert_allclose(scene["vertices"].mean(0), [8, 4, 0])
+
     def test_cli_overrides_and_shadowed_variables(self):
         self.path.write_text(
             SCRIPT + "t=7;frame=8;world(top=(t, frame, frames))\n", encoding="utf-8"
