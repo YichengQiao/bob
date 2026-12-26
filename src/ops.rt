@@ -624,6 +624,8 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
         // (a concave edge meets the end and the solid goes on past it): going on would
         // carve a slot into that solid. end = the edge's end as 2k + (0 for pa, 1 for pb).
         let mut run = [rl(0.0); 2];
+        let mut full_end = false;
+        let mut folded = false;
         for (run, end) in run.iter_mut().zip([(*ch.at(0)) ^ 1, (*ch.at(ch.len().minus(1)))]) {
             let (_, _, n1, n2) = (*es.at(end / 2));
             let p = end_of(&es, end);
@@ -637,9 +639,18 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                 if let Some((_, prof)) = cutter_profile(pa, pb, n1, n2, u, v, segs, true) {
                     let mut s = rl(0.0);
                     while s < rl(10.0) {
-                        let c = c.sub(d.mul(w * (s + 0.25)));
-                        if ray.inside(c.add(*prof.at(0))) && ray.inside(c.add(*prof.at(segs))) {
+                        let probe = c.sub(d.mul(w * (s + 0.25)));
+                        if ray.inside(probe.add(*prof.at(0))) && ray.inside(probe.add(*prof.at(segs))) {
                             *run = -w * s;
+                            if s == rl(0.0) {
+                                full_end = true;
+                            } else if w * s > pa.to(pb) + tol {
+                                // At the narrow end neither side has support. Check
+                                // that the far ring itself sticks out of the solid.
+                                let mid = prof.at(segs / 2).add(*prof.at(segs.minus(segs / 2))).mul(rl(0.5));
+                                folded = !ray.inside(c.sub(d.mul(w * s)).add(mid))
+                                    && !ray.inside(c.add(*prof.at(0))) && !ray.inside(c.add(*prof.at(segs)));
+                            }
                             break;
                         }
                         s = s * 2.0 + 1.0;
@@ -648,6 +659,14 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
             } else if closed || !(hollow.iter().any(|(a, b, _, _)| a.to(p) <= tol || b.to(p) <= tol) && ray.inside(c.add(d.mul(w * 0.5)))) {
                 *run = fmax(u, v);
             }
+        }
+        // A fill follows one edge. If both sides run out at one end and
+        // only find support beyond the full-width opposite end, the taper
+        // would fold through that end. Leave it out before batching.
+        if full_end && folded {
+            free!(ch);
+            s = s.plus(1);
+            continue;
         }
         if let Some(c) = chain_cutter(&es, &ws, &ch, closed, segs, fill, run) {
             // With a line and how far from it the cutter reaches, not its box: which cutters
