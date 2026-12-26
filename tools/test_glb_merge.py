@@ -72,6 +72,17 @@ class Merge(unittest.TestCase):
         self.assertEqual((before, after), (6, 3))
         self.assertEqual([n['name'] for n in doc['nodes'][6:]], ['steel', 'gold'])
 
+    def test_blended_parts_stay_separate_for_depth_sorting(self):
+        text = '''rear = box(1,0.05,1,at=(0,1,0)) | mat(color=(1,0,0),alpha=0.5)
+middle = box(1,0.05,1) | mat(color=(0,0,1),alpha=0.5)
+front = box(1,0.05,1,at=(0,-0.5,0)) | mat(color=(1,0,0),alpha=0.5)
+a = box(1, at=(2,0,0)) | mat("steel")
+b = box(1, at=(4,0,0)) | mat("steel")
+'''
+        doc, before, after = self.run_on(text)
+        self.assertEqual((before, after), (5, 4))
+        self.assertEqual([n['name'] for n in doc['nodes'] if 'mesh' in n], ['rear', 'middle', 'front', 'steel'])
+
     def test_groups_and_copies_keep_their_places(self):
         text = '''a = box(1) | mat("steel")
 b = box(1, at=(3,0,0)) | mat("steel")
