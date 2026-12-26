@@ -596,6 +596,10 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     // Chains of linked edges, from an end without a link or around a loop, as codes
     // 2k + forward: edge k run from pa to pb or back.
     let mut cutters: Vec<(BoxMesh, bool, (V3, V3), Real)> = Vec::new();
+    let r0 = closed_shape(m);
+    // On a part with more than one shell the probe can hit a different
+    // shell, so it cannot tell us where this edge runs out of support.
+    let single = matches!(r0, Some((1, _)));
     let mut done: Vec<bool> = filled(n, false);
     let mut s = 0;
     while s < n {
@@ -644,7 +648,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
                             *run = -w * s;
                             if s == rl(0.0) {
                                 full_end = true;
-                            } else if w * s > pa.to(pb) + tol {
+                            } else if single && w * s > pa.to(pb) + tol {
                                 // At the narrow end neither side has support. Check
                                 // that the far ring itself sticks out of the solid.
                                 let mid = prof.at(segs / 2).add(*prof.at(segs.minus(segs / 2))).mul(rl(0.5));
@@ -703,7 +707,6 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     // out. Every later cut of an open mesh only opens it further, so an open mesh takes
     // every cut unchecked.
     let mut out = m.dup();
-    let r0 = closed_shape(&out);
     let mut quick = r0.is_some();
     let mut check = None;
     let mut tries = 4;
