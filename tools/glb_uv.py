@@ -25,11 +25,11 @@ cull back faces of open or thin parts.
 usage: glb_uv.py IN.glb OUT.glb [--scale METRES] [--double-sided]
 """
 import argparse
-import io
 import json
 import math
 import struct
 import sys
+from io import BytesIO
 
 GLB_MAGIC = 0x46546C67
 JSON_CHUNK = 0x4E4F534A
@@ -40,7 +40,7 @@ FLOAT = 5126
 def read_glb(path):
     with open(path, 'rb') as src:
         # Size-check chunks before allocating them. Only a pipe needs buffering.
-        f = src if src.seekable() else io.BytesIO(src.read())
+        f = src if src.seekable() else BytesIO(src.read())
         total = f.seek(0, 2)
         f.seek(0)
 
