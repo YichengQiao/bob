@@ -15,6 +15,21 @@ ROOT = HERE.parents[1]
 OUT = ROOT / "target" / "bob-metal"
 
 
+def link_sources(dest):
+    try:
+        dest.symlink_to(HERE, target_is_directory=True)
+    except OSError as exc:
+        # Windows can deny directory symlinks without Developer Mode.
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        dest.mkdir()
+        names = ("auto.rs", "frames.rs", "view.rs") if dest.name == "cli" else ("gpu.rs", "lanes.rs")
+        for name in names:
+            shutil.copyfile(HERE / name, dest / name)
+        if dest.name == "render":
+            shutil.copytree(HERE / "shaders", dest / "shaders")
+
+
 def prepare(work):
     # All edits apply to temporary Rust files. Bob's Rattle inputs and its
     # Bazel build, proofs and release binary are never modified.
@@ -23,8 +38,8 @@ def prepare(work):
     for patch in ("dispatch.patch", "frames.patch", "view.patch"):
         subprocess.run(["patch", "-p0", "-f", "-F0", "-s", "-i", HERE / patch],
                        cwd=work, check=True)
-    (work / "cli").symlink_to(HERE, target_is_directory=True)
-    (work / "render").symlink_to(HERE, target_is_directory=True)
+    link_sources(work / "cli")
+    link_sources(work / "render")
     # Without --gpu, what Metal can't do is rendered on the CPU (auto.rs).
     cli = (work / "cli.rs").read_text(encoding="utf-8")
     cli, n = re.subn(r'(?:    if o\.metal && [^\n]+\{\n        return Err\(fail\(st\("Metal does not support[^\n]+\n    \}\n)+',
