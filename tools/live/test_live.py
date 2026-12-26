@@ -131,5 +131,23 @@ class Page(unittest.TestCase):
                 self.assertTrue(saved(f.read())["picture"].startswith("data:image/png;base64,iVBOR"))
 
 
+class Reuse(unittest.TestCase):
+    def test_script_and_working_directory_identify_a_preview(self):
+        with tempfile.TemporaryDirectory() as d:
+            other = os.path.join(d, "other")
+            os.mkdir(other)
+            path = os.path.join(d, "model.pipe")
+
+            def identity(cwd):
+                preview = live.Preview(path, cwd)
+                try:
+                    return preview.id
+                finally:
+                    preview.close()
+
+            self.assertEqual(identity(d), identity(os.path.join(other, "..")))
+            self.assertNotEqual(identity(d), identity(other))
+
+
 if __name__ == "__main__":
     unittest.main()

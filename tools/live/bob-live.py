@@ -204,7 +204,8 @@ class Run:
 class Preview:
     def __init__(self, script, cwd):
         self.script, self.cwd = os.path.abspath(script), os.path.abspath(cwd)
-        self.id = hashlib.sha256(os.path.realpath(self.script).encode("utf-8", "replace")).hexdigest()[:16]
+        # The same script can load different models from different working directories.
+        self.id = mcp.script_id(os.path.realpath(self.script) + "\0" + os.path.realpath(self.cwd))
         self.tmp = tempfile.mkdtemp(prefix="bob-live-", dir=self.temp_base())
         self.cond = threading.Condition()
         self.closing = False

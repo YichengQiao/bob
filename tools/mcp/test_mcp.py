@@ -537,7 +537,8 @@ def test_live_waits_for_its_own_script(d):
     states = [state(5, old_id, "building"), state(6, old_id, "ok", "old"), state(6, old_id, "ok", "old"),
               state(7, new_id, "building"), state(8, new_id, "ok", "new", "two")]
     m.preview_state = lambda link: states.pop(0) if len(states) > 1 else states[0]
-    m._previews[path] = (types.SimpleNamespace(poll=lambda: None), {"url": "http://127.0.0.1:1/"})
+    info = {"url": "http://127.0.0.1:1/", "cwd": os.path.realpath(m.work_dir({}))}
+    m._previews[path] = (types.SimpleNamespace(poll=lambda: None), info)
     out, bad = m.tool_live({"path": path, "script": new}, types.SimpleNamespace(cancelled=False))
     check(not bad and out[0]["text"].endswith("ok, 2 parts"), "live_preview: not the result of the script before")
 
@@ -654,6 +655,15 @@ def test_live(c, d):
     except OSError:
         check(True, "live_preview: nothing left running")
     check(c.call("live_preview", {"path": "none.pipe", "cwd": d})["result"]["isError"], "live_preview: a missing file is an error")
+
+    # An absolute script path stays the same when its relative assets change.
+    other = tempfile.mkdtemp(dir=d)
+    c.call("eval", {"script": "p = box(1)\n", "out": ["part.stl"], "cwd": d})
+    r = c.call("live_preview", {"path": path, "script": 'p = load("part.stl")\n', "cwd": d})
+    check(not r["result"]["isError"] and body(r).endswith("ok, 1 parts"), "live_preview: relative model found")
+    r = c.call("live_preview", {"path": path, "cwd": other})
+    check(r["result"]["isError"] and "part.stl" in body(r), "live_preview: resolve the model in the new cwd")
+    c.call("live_preview", {"path": path, "stop": True})
 
 
 def main():

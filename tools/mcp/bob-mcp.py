@@ -954,7 +954,9 @@ def tool_live(args, job):
     lan, fast = bool(args.get("lan")), bool(args.get("fast"))
     with _previews_lock:
         proc, info = _previews.get(full, (None, None))
-        if proc is not None and (proc.poll() is not None or (lan and "lan" not in info) or fast != ("fast" in info)):
+        base = os.path.realpath(cwd)
+        if proc is not None and (proc.poll() is not None or info["cwd"] != base
+                                 or (lan and "lan" not in info) or fast != ("fast" in info)):
             close_preview(full)
             proc = None
         get_script(args, cwd)
@@ -970,6 +972,7 @@ def tool_live(args, job):
                 raise ToolError("the live preview did not start: " + proc.stderr.read().decode("utf-8", "replace").strip()[-500:])
             if fast:
                 info["fast"] = True
+            info["cwd"] = base
             _previews[full] = (proc, info)
     end = time.monotonic() + 30
     want = None
