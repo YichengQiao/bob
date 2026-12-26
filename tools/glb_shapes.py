@@ -53,13 +53,18 @@ def items(doc, binary, index):
 
 
 def numbers(doc, binary, index):
+    """Decoded components for geometry. Use items() to copy the stored bytes."""
     acc = doc['accessors'][index]
     form = f"<{PARTS[acc['type']]}{SIZES[acc['componentType']][0]}"
     start, step, _ = _layout(doc, index)
     packed = packed_numbers(binary, form, start, step, acc['count'])
-    if packed is not None:
+    if packed is None:
+        packed = [struct.unpack(form, raw) for raw in items(doc, binary, index)]
+    if not acc.get('normalized'):
         return packed
-    return [struct.unpack(form, raw) for raw in items(doc, binary, index)]
+    # The two smallest values of a signed normalized component both map to -1.
+    top = {5120: 127, 5121: 255, 5122: 32767, 5123: 65535}[acc['componentType']]
+    return [tuple(max(-1.0, v / top) for v in row) for row in packed]
 
 
 def append(doc, binary, raw, target=34962):
@@ -79,6 +84,17 @@ def vectors(doc, binary, values, bounds=False):
         acc.update(min=[min(v[k] for v in kept) for k in range(3)], max=[max(v[k] for v in kept) for k in range(3)])
     doc['accessors'].append(acc)
     return len(doc['accessors']) - 1
+
+
+def append_attribute(doc, binary, acc, rows):
+    """Repack a vertex attribute, keeping each vertex on a four-byte boundary."""
+    size = SIZES[acc['componentType']][1] * PARTS[acc['type']]
+    padding = bytes(-size % 4)
+    if not padding:
+        return append(doc, binary, b''.join(rows))
+    view = append(doc, binary, b''.join(row + padding for row in rows))
+    doc['bufferViews'][view]['byteStride'] = size + len(padding)
+    return view
 
 
 def corners(doc, binary, prim):
@@ -212,7 +228,7 @@ def add_shapes(doc, binary, versions, least=1e-6):
         prim['indices'] = private(prim['indices'])
         for index in prim['attributes'].values():
             acc, old = doc['accessors'][index], items(doc, binary, index)
-            acc.update(bufferView=append(doc, binary, b''.join(old[idx[c]] for c in first)), count=len(first))
+            acc.update(bufferView=append_attribute(doc, binary, acc, (old[idx[c]] for c in first)), count=len(first))
             acc.pop('byteOffset', None)
         letter, kind = ('H', 5123) if len(first) <= 65535 else ('I', 5125)
         acc = doc['accessors'][prim['indices']]

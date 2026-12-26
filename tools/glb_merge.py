@@ -20,7 +20,7 @@ import math
 import struct
 import sys
 
-from glb_shapes import append, items, numbers, vectors
+from glb_shapes import append, append_attribute, items, numbers, vectors
 from glb_uv import node_matrix, placed, read_glb, write_glb
 
 
@@ -60,7 +60,7 @@ def join(doc, binary, nodes, prims):
     accessors = doc['accessors']
     for name, raw in others.items():
         like = accessors[prims[0]['attributes'][name]]
-        accessors.append({'bufferView': append(doc, binary, b''.join(raw)), 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
+        accessors.append({'bufferView': append_attribute(doc, binary, like, raw), 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
         out[name] = len(accessors) - 1
     letter, kind = ('H', 5123) if len(pos) <= 65535 else ('I', 5125)
     accessors.append({'bufferView': append(doc, binary, struct.pack(f'<{len(order)}{letter}', *order), 34963),
@@ -105,7 +105,9 @@ def merge(doc, binary):
         for i in parent[0].get(parent[1], []):
             if i in can:
                 prim = can[i]
-                kinds = tuple(sorted((a, doc['accessors'][k]['componentType'], doc['accessors'][k]['type']) for a, k in prim['attributes'].items()))
+                # Copied attributes must use the same interpretation of their bytes.
+                attrs = ((a, doc['accessors'][k]) for a, k in prim['attributes'].items())
+                kinds = tuple(sorted((a, v['componentType'], v['type'], v.get('normalized', False)) for a, v in attrs))
                 groups.setdefault((prim.get('material'), kinds), []).append(i)
         for (material, _), group in groups.items():
             if len(group) < 2:

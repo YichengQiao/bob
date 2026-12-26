@@ -88,6 +88,23 @@ def glb(parts, sharp=False):
     return doc, binary
 
 
+def quantized(names, right=127):
+    """A triangle with padded normalized byte positions and RGB colours."""
+    doc, binary = glb([(name, [(-1, 0, 0), (1, 0, 0), (0, 1, 0)]) for name in names])
+    doc['extensionsUsed'] = doc['extensionsRequired'] = ['KHR_mesh_quantization']
+    for mesh in doc['meshes']:
+        attrs = mesh['primitives'][0]['attributes']
+        pos = doc['accessors'][attrs['POSITION']]
+        pos.update(componentType=5120, normalized=True, min=[-128, 0, 0], max=[right, 127, 0])
+        view = doc['bufferViews'][pos['bufferView']]
+        view.update(byteStride=4, byteLength=12)
+        struct.pack_into('<12b', binary, view['byteOffset'], -128, 0, 0, 0, right, 0, 0, 0, 0, 127, 0, 0)
+        rgb = doc['accessors'][attrs['COLOR_0']]
+        rgb['type'] = 'VEC3'
+        doc['bufferViews'][rgb['bufferView']]['byteStride'] = 4
+    return doc, binary
+
+
 def shown(doc, binary, mesh, weights):
     """Where each corner is drawn with the shapes at these weights, and its normal."""
     prim = doc['meshes'][mesh]['primitives'][0]
@@ -117,6 +134,18 @@ class Shapes(unittest.TestCase):
     def near(self, got, want, tol=1e-5):
         self.assertEqual(len(got), len(want))
         self.assertLess(max(math.dist(a, b) for a, b in zip(got, want)), tol)
+
+    def test_normalized_shape_deltas_and_vertex_alignment(self):
+        doc, binary = quantized(['a'])
+        add_shapes(doc, binary, [('short', *quantized(['a'], 0))])
+        prim = doc['meshes'][0]['primitives'][0]
+        delta = numbers(doc, binary, prim['targets'][0]['POSITION'])
+        self.assertEqual(delta, [(0, 0, 0), (-1, 0, 0), (0, 0, 0)])
+        for key in ('POSITION', 'COLOR_0'):
+            acc = doc['accessors'][prim['attributes'][key]]
+            self.assertTrue(acc['normalized'])
+            self.assertEqual(doc['bufferViews'][acc['bufferView']]['byteStride'], 4)
+        self.assertEqual(items(doc, binary, prim['attributes']['COLOR_0']), [bytes((i, 0, 7)) for i in range(3)])
 
     def test_partners_follow_the_other_diagonal(self):
         (base, grid), (new, other) = sheet(flat), sheet(wave)

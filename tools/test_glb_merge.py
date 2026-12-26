@@ -44,6 +44,33 @@ def apart(path):
 
 
 class Merge(unittest.TestCase):
+    def test_normalized_positions_before_placement(self):
+        from test_glb_shapes import quantized
+        from glb_shapes import items
+
+        doc, binary = quantized(['a', 'b'])
+        doc['nodes'][1].update(translation=[5, 0, 0], scale=[2, 3, 1])
+        binary = glb_merge.merge(doc, binary)
+        mesh, = doc['meshes']
+        attrs = mesh['primitives'][0]['attributes']
+        self.assertEqual(numbers(doc, binary, attrs['POSITION']),
+                         [(-1, 0, 0), (1, 0, 0), (0, 1, 0), (3, 0, 0), (7, 0, 0), (5, 3, 0)])
+        rgb = doc['accessors'][attrs['COLOR_0']]
+        self.assertTrue(rgb['normalized'])
+        self.assertEqual(doc['bufferViews'][rgb['bufferView']]['byteStride'], 4)
+        self.assertEqual(items(doc, binary, attrs['COLOR_0']), [bytes((i, 0, 7)) for i in range(3)] * 2)
+
+    def test_distinct_normalization_of_copied_attributes(self):
+        from test_glb_shapes import quantized
+
+        doc, binary = quantized(['a', 'b'])
+        for i, mesh in enumerate(doc['meshes']):
+            attrs = mesh['primitives'][0]['attributes']
+            attrs['_DATA'] = attrs.pop('COLOR_0')
+            doc['accessors'][attrs['_DATA']]['normalized'] = bool(i)
+        glb_merge.merge(doc, binary)
+        self.assertEqual(len(doc['meshes']), 2)
+
     def test_root_shared_between_scenes_keeps_its_mesh(self):
         from test_glb_shapes import glb, sheet, flat
 
