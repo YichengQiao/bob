@@ -25,6 +25,7 @@ cull back faces of open or thin parts.
 usage: glb_uv.py IN.glb OUT.glb [--scale METRES] [--double-sided]
 """
 import argparse
+import io
 import json
 import math
 import struct
@@ -37,21 +38,45 @@ FLOAT = 5126
 
 
 def read_glb(path):
-    data = open(path, 'rb').read()
-    magic, version, length = struct.unpack_from('<III', data, 0)
-    if magic != GLB_MAGIC or version != 2:
-        raise ValueError(f'{path}: not a glTF 2.0 GLB')
-    off, doc, binary = 12, None, b''
-    while off < length:
-        size, kind = struct.unpack_from('<II', data, off)
-        if kind == JSON_CHUNK:
-            doc = json.loads(data[off + 8:off + 8 + size])
-        elif kind == BIN_CHUNK:
-            binary = memoryview(data)[off + 8:off + 8 + size]
-        off += 8 + size
+    with open(path, 'rb') as src:
+        # Size-check chunks before allocating them. Only a pipe needs buffering.
+        f = src if src.seekable() else io.BytesIO(src.read())
+        total = f.seek(0, 2)
+        f.seek(0)
+
+        def read(size):
+            data = bytearray(size)
+            if f.readinto(data) != size:
+                raise ValueError(f'{path}: truncated GLB')
+            return data
+
+        magic, version, length = struct.unpack('<III', read(12))
+        if magic != GLB_MAGIC or version != 2:
+            raise ValueError(f'{path}: not a glTF 2.0 GLB')
+        if length > total:
+            raise ValueError(f'{path}: truncated GLB')
+        left, doc, binary = length - 12, None, bytearray()
+        while left:
+            if left < 8:
+                raise ValueError(f'{path}: truncated GLB chunk header')
+            size, kind = struct.unpack('<II', read(8))
+            if size > left - 8:
+                raise ValueError(f'{path}: GLB chunk exceeds file length')
+            if kind == JSON_CHUNK:
+                doc = json.loads(read(size))
+            elif kind == BIN_CHUNK:
+                binary = read(size)
+            else:
+                f.seek(size, 1)
+            left -= 8 + size
     if doc is None:
         raise ValueError(f'{path}: no JSON chunk')
-    return doc, bytearray(binary)
+    # Appending UVs to a short BIN would fill missing data with texture coordinates.
+    if doc.get('buffers'):
+        first = doc['buffers'][0]
+        if 'uri' not in first and first.get('byteLength', 0) > len(binary):
+            raise ValueError(f'{path}: truncated GLB buffer')
+    return doc, binary
 
 
 def write_glb(path, doc, binary):
@@ -231,7 +256,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if not (a.scale > 0 and math.isfinite(a.scale)):
         ap.error('--scale must be a positive number')
-    doc, binary = read_glb(a.src)
+    try:
+        doc, binary = read_glb(a.src)
+    except ValueError as e:
+        ap.error(str(e))
     n = add_uvs(doc, binary, a.scale, a.double_sided)
     write_glb(a.dst, doc, binary)
     print(f'{a.dst}: TEXCOORD_0 added to {n} primitive(s)')

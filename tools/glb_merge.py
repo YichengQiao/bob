@@ -125,7 +125,10 @@ def main(argv=None):
     ap.add_argument('src')
     ap.add_argument('dst')
     a = ap.parse_args(argv)
-    doc, binary = read_glb(a.src)
+    try:
+        doc, binary = read_glb(a.src)
+    except ValueError as e:
+        ap.error(str(e))
     before = sum('mesh' in n for n in doc.get('nodes', []))
     binary = merge(doc, binary)
     write_glb(a.dst, doc, binary)

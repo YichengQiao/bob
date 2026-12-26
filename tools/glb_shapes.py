@@ -243,8 +243,8 @@ def main(argv=None):
     pairs = [s.split('=', 1) for s in a.shapes]
     if not all(len(p) == 2 and all(p) for p in pairs):
         ap.error('each shape is NAME=VERSION.glb')
-    doc, binary = read_glb(a.base)
     try:
+        doc, binary = read_glb(a.base)
         got = add_shapes(doc, binary, [(name, *read_glb(path)) for name, path in pairs])
     except ValueError as e:
         print(f'glb_shapes: {e}', file=sys.stderr)

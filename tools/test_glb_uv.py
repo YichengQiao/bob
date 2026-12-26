@@ -141,6 +141,51 @@ class UvTests(unittest.TestCase):
         self.assertEqual(uvs, [(0.0, 0.0)] * 6)
         self.assertEqual(len(doc['accessors']), 4)
 
+    def test_short_bin_does_not_borrow_bytes_from_the_new_uvs(self):
+        tiny_glb(self.src)
+        with open(self.src, 'rb') as f:
+            cut = f.read()[:-4]
+        with open(self.src, 'wb') as f:
+            f.write(cut)
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            read_glb(self.src)
+        result = subprocess.run([sys.executable, os.path.join(HERE, 'glb_uv.py'), self.src, self.src],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('truncated', result.stderr)
+        with open(self.src, 'rb') as f:
+            self.assertEqual(f.read(), cut)
+
+    def test_chunks_must_fit_the_container(self):
+        tiny_glb(self.src)
+        with open(self.src, 'rb') as f:
+            data = bytearray(f.read())
+        struct.pack_into('<I', data, 8, len(data) - 4)
+        with open(self.src, 'wb') as f:
+            f.write(data)
+        with self.assertRaisesRegex(ValueError, 'chunk'):
+            read_glb(self.src)
+
+    def test_short_embedded_buffer(self):
+        tiny_glb(self.src)
+        doc, binary = read_glb(self.src)
+        write_glb(self.src, doc, binary[:-4])
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            read_glb(self.src)
+
+    def test_extra_chunk_leaves_the_binary_mutable(self):
+        tiny_glb(self.src)
+        doc, binary = read_glb(self.src)
+        with open(self.src, 'rb') as f:
+            data = bytearray(f.read())
+        data.extend(struct.pack('<I4s4s', 4, b'EXTR', b'data'))
+        struct.pack_into('<I', data, 8, len(data))
+        with open(self.src, 'wb') as f:
+            f.write(data)
+        got, buf = read_glb(self.src)
+        self.assertEqual((got, buf), (doc, binary))
+        buf.extend(b'abcd')
+
     def test_camera_only_scene_stays_json_only(self):
         doc = {
             'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
