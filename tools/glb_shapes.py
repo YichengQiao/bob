@@ -24,14 +24,13 @@ leave a hair between the lips of a shut mouth.
 usage: glb_shapes.py BASE.glb OUT.glb NAME=VERSION.glb [NAME=VERSION.glb ...]
 """
 import argparse
-from array import array
 from collections import Counter
 from itertools import chain
 import math
 import struct
 import sys
 
-from glb_uv import FLOAT, packed_numbers, read_glb, write_glb
+from glb_uv import FLOAT, pack_floats, packed_numbers, read_glb, write_glb
 
 SIZES = {5120: ('b', 1), 5121: ('B', 1), 5122: ('h', 2), 5123: ('H', 2), 5125: ('I', 4), FLOAT: ('f', 4)}
 PARTS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
@@ -74,19 +73,10 @@ def append(doc, binary, raw, target=34962):
 
 def vectors(doc, binary, values, bounds=False):
     """A new accessor of 3D vectors. Returns its number."""
-    if sys.byteorder == 'little':
-        arr = array('f', chain.from_iterable(values))
-        raw = arr.tobytes()
-        acc = {'bufferView': append(doc, binary, raw), 'componentType': FLOAT, 'count': len(values), 'type': 'VEC3'}
-        if bounds:
-            xs, ys, zs = arr[0::3], arr[1::3], arr[2::3]
-            acc.update(min=[min(xs), min(ys), min(zs)], max=[max(xs), max(ys), max(zs)])
-    else:
-        raw = b''.join(struct.pack('<3f', *v) for v in values)
-        acc = {'bufferView': append(doc, binary, raw), 'componentType': FLOAT, 'count': len(values), 'type': 'VEC3'}
-        if bounds:
-            kept = list(struct.iter_unpack('<3f', raw))
-            acc.update(min=[min(v[k] for v in kept) for k in range(3)], max=[max(v[k] for v in kept) for k in range(3)])
+    raw, lo, hi = pack_floats(list(chain.from_iterable(values)), 3, bounds)
+    acc = {'bufferView': append(doc, binary, raw), 'componentType': FLOAT, 'count': len(values), 'type': 'VEC3'}
+    if bounds:
+        acc.update(min=lo, max=hi)
     doc['accessors'].append(acc)
     return len(doc['accessors']) - 1
 

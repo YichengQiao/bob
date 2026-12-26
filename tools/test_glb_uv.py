@@ -72,6 +72,15 @@ class UvTests(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
+    def test_uv_overflow_keeps_destination(self):
+        tiny_glb(self.src)
+        with open(self.dst, 'wb') as f:
+            f.write(b'keep')
+        with self.assertRaisesRegex(ValueError, 'float32'):
+            main([self.src, self.dst, '--scale', '1e-39'])
+        with open(self.dst, 'rb') as f:
+            self.assertEqual(f.read(), b'keep')
+
     def test_projection_matches_renderer_axes(self):
         tiny_glb(self.src)
         self.assertEqual(main([self.src, self.dst]), 0)

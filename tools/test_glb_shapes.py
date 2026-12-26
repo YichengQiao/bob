@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from glb_shapes import add_shapes, items, main, numbers, partners
+from glb_shapes import add_shapes, items, main, numbers, partners, vectors
 from glb_uv import add_uvs, read_glb, write_glb
 
 CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bench', 'check_glb.py')
@@ -103,6 +103,15 @@ def shown(doc, binary, mesh, weights):
 
 
 class Shapes(unittest.TestCase):
+    def test_vectors_check_the_rounded_floats_before_appending(self):
+        for bounds in (False, True):
+            doc, binary = {'accessors': [], 'bufferViews': []}, bytearray()
+            with self.assertRaisesRegex(ValueError, 'float32'):
+                vectors(doc, binary, [(0, 0, -4e38)], bounds=bounds)
+            self.assertEqual((doc['accessors'], doc['bufferViews'], binary), ([], [], b''))
+            vectors(doc, binary, [(0, 0, 3.4e38)], bounds=bounds)
+            self.assertEqual(binary, struct.pack('<3f', 0, 0, 3.4e38))
+
     def test_same_mesh_name_with_different_shapes(self):
         def pair(a, b):
             return glb([('panel', sheet(a)[0]), ('panel', sheet(b)[0])])

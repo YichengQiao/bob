@@ -183,6 +183,23 @@ def placed(m, pos, nrm):
     )
 
 
+def pack_floats(values, width, bounds=True):
+    """Little-endian glTF floats and optional bounds on the values actually stored."""
+    data = array('f', values)
+    # A finite Python float can round to infinity in an array of singles.
+    if not all(map(math.isfinite, data)):
+        raise ValueError('value outside the finite float32 range')
+    lo, hi = [], []
+    if bounds:
+        for i in range(width):
+            column = data[i::width]
+            lo.append(min(column))
+            hi.append(max(column))
+    if sys.byteorder != 'little':
+        data.byteswap()
+    return data.tobytes(), lo, hi
+
+
 def _pack_box_uvs(pos, nrm, scale):
     """Pack box-projected UVs (glTF y-up -> Bob z-up, dominant face, v flipped) and return (raw, count, mins, maxs)."""
     flat = []
@@ -199,14 +216,8 @@ def _pack_box_uvs(pos, nrm, scale):
             u, v = px, -pz
         append(u / scale)
         append(-v / scale)
-    count = len(flat) // 2
-    if sys.byteorder == 'little':
-        uvs = array('f', flat)
-        raw = uvs.tobytes()
-        return raw, count, [min(uvs[0::2]), min(uvs[1::2])], [max(uvs[0::2]), max(uvs[1::2])]
-    raw = struct.pack(f'<{len(flat)}f', *flat)
-    uvs = list(struct.iter_unpack('<2f', raw))
-    return raw, count, [min(u for u, _ in uvs), min(v for _, v in uvs)], [max(u for u, _ in uvs), max(v for _, v in uvs)]
+    raw, lo, hi = pack_floats(flat, 2)
+    return raw, len(flat) // 2, lo, hi
 
 
 def add_uvs(doc, binary, scale=1.0, double_sided=False):
