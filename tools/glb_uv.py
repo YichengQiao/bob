@@ -27,6 +27,8 @@ usage: glb_uv.py IN.glb OUT.glb [--scale METRES] [--double-sided]
 import argparse
 import json
 import math
+import os
+import stat
 import struct
 import sys
 from io import BytesIO
@@ -39,10 +41,14 @@ FLOAT = 5126
 
 def read_glb(path):
     with open(path, 'rb') as src:
-        # Size-check chunks before allocating them. Only a pipe needs buffering.
-        f = src if src.seekable() else BytesIO(src.read())
-        total = f.seek(0, 2)
-        f.seek(0)
+        # A Windows pipe can report seekable while its end is just the bytes
+        # available so far. Only use the file size for regular files.
+        info = os.fstat(src.fileno())
+        if stat.S_ISREG(info.st_mode):
+            f, total = src, info.st_size
+        else:
+            data = src.read()
+            f, total = BytesIO(data), len(data)
 
         def read(size):
             data = bytearray(size)

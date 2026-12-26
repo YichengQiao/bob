@@ -156,6 +156,22 @@ class UvTests(unittest.TestCase):
         with open(self.src, 'rb') as f:
             self.assertEqual(f.read(), cut)
 
+    def test_pipe_with_and_without_the_last_bytes(self):
+        doc = {'asset': {'version': '2.0'}}
+        write_glb(self.src, doc, b'')
+
+        def streamed(cut):
+            # The writer may not have sent the header when the reader opens the pipe.
+            script = ("import sys; from pathlib import Path; "
+                      "sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes()[:int(sys.argv[2])])")
+            args = [sys.executable, '-c', script, self.src, str(os.path.getsize(self.src) - cut)]
+            with subprocess.Popen(args, stdout=subprocess.PIPE) as child:
+                return read_glb(os.dup(child.stdout.fileno()))
+
+        self.assertEqual(streamed(0), (doc, bytearray()))
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            streamed(4)
+
     def test_chunks_must_fit_the_container(self):
         tiny_glb(self.src)
         with open(self.src, 'rb') as f:
