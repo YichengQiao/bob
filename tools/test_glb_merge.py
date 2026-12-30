@@ -82,6 +82,30 @@ class Merge(unittest.TestCase):
         self.assertTrue(acc['normalized'])
         self.assertEqual(numbers(doc, binary, index), expected)
 
+    def test_interleaved_attributes_with_different_offsets(self):
+        from test_glb_shapes import glb, sheet, flat
+        from glb_shapes import items
+
+        doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b')])
+        for j, mesh in enumerate(doc['meshes']):
+            attrs = mesh['primitives'][0]['attributes']
+            # A colour and a pair of normalized UVs in opposite orders. Leave nonzero padding.
+            rgb, uv = bytes([10, 20, j, 255]), bytes([30, j, 99, 99])
+            view = append(doc, binary, (uv + rgb if j else rgb + uv) * 4)
+            doc['bufferViews'][view]['byteStride'] = 8
+            colour = doc['accessors'][attrs['COLOR_0']]
+            colour.update(bufferView=view, byteOffset=4 * j)
+            attrs['TEXCOORD_0'] = len(doc['accessors'])
+            doc['accessors'].append(dict(colour, type='VEC2', byteOffset=4 * (1 - j)))
+        binary = glb_merge.merge(doc, binary)
+        attrs = doc['meshes'][0]['primitives'][0]['attributes']
+        self.assertEqual(items(doc, binary, attrs['COLOR_0']), [bytes([10, 20, j, 255]) for j in (0, 1) for _ in range(4)])
+        uv = doc['accessors'][attrs['TEXCOORD_0']]
+        view = doc['bufferViews'][uv['bufferView']]
+        self.assertEqual(view['byteStride'], 4)
+        start = view['byteOffset']
+        self.assertEqual(binary[start:start + view['byteLength']], b''.join(bytes([30, j, 0, 0]) * 4 for j in (0, 1)))
+
     def test_sparse_accessors_survive_other_merges(self):
         from test_glb_shapes import glb, sheet, flat
 

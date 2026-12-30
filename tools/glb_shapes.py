@@ -54,6 +54,21 @@ def items(doc, binary, index):
     return [bytes(binary[start + i * step:start + i * step + size]) for i in range(acc['count'])]
 
 
+def vertex_data(doc, binary, index):
+    """One attribute, with just the padding for four-byte vertex alignment."""
+    start, step, size = _layout(doc, index)
+    count = doc['accessors'][index]['count']
+    stride = size + (-size % 4)
+    end = start + count * step
+    if step == size == stride:
+        return binary[start:end], None
+    # Copy the same byte of every vertex at once, skipping other attributes and old padding.
+    data = bytearray(count * stride)
+    for i in range(size):
+        data[i::stride] = binary[start + i:end:step]
+    return data, stride if stride != size else None
+
+
 def numbers(doc, binary, index):
     acc = doc['accessors'][index]
     form = f"<{PARTS[acc['type']]}{SIZES[acc['componentType']][0]}"

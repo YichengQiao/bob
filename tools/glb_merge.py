@@ -20,7 +20,7 @@ import math
 import struct
 import sys
 
-from glb_shapes import append, items, numbers, pack_vectors, write_vectors
+from glb_shapes import append, numbers, pack_vectors, vertex_data, write_vectors
 from glb_uv import node_matrix, placed, read_glb, write_glb
 
 
@@ -56,7 +56,7 @@ def alone(doc):
 def join(doc, binary, nodes, prims):
     """One primitive of those of several nodes, in the space of their parent."""
     # Pack positions, normals and indices per part rather than keeping all their tuples at once.
-    pos, nrm, order, others = bytearray(), bytearray(), bytearray(), {}
+    pos, nrm, order = bytearray(), bytearray(), bytearray()
     accessors = doc['accessors']
     count = sum(accessors[p['attributes']['POSITION']]['count'] for p in prims)
     letter, kind = ('H', 5123) if count <= 65535 else ('I', 5125)
@@ -69,18 +69,21 @@ def join(doc, binary, nodes, prims):
         unit = [(x / d, y / d, z / d) for x, y, z in n for d in (math.hypot(x, y, z) or 1,)]
         nrm.extend(pack_vectors(unit))
         del idx, p, n, unit
-        for name, index in prim['attributes'].items():
-            if name not in ('POSITION', 'NORMAL'):
-                others.setdefault(name, []).extend(items(doc, binary, index))
     out = {'POSITION': write_vectors(doc, binary, pos, bounds=True), 'NORMAL': write_vectors(doc, binary, nrm)}
-    for name, raw in others.items():
-        like = accessors[prims[0]['attributes'][name]]
-        # Vertex attributes start on four-byte boundaries, even RGB byte colours.
-        padding = b'\0' * (-len(raw[0]) % 4)
-        view = append(doc, binary, padding.join(raw) + padding)
-        if padding:
-            doc['bufferViews'][view]['byteStride'] = len(raw[0]) + len(padding)
-        accessors.append({'bufferView': view, 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
+    del pos, nrm
+    for name, index in prims[0]['attributes'].items():
+        if name in out:
+            continue
+        like = accessors[index]
+        raw = bytearray()
+        # All parts in the group have the same attribute types, but their input strides can differ.
+        for prim in prims:
+            data, stride = vertex_data(doc, binary, prim['attributes'][name])
+            raw.extend(data)
+        view = append(doc, binary, raw)
+        if stride:
+            doc['bufferViews'][view]['byteStride'] = stride
+        accessors.append({'bufferView': view, 'count': count} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
         out[name] = len(accessors) - 1
     accessors.append({'bufferView': append(doc, binary, order, 34963),
                       'componentType': kind, 'count': len(order) // struct.calcsize('<' + letter), 'type': 'SCALAR'})
