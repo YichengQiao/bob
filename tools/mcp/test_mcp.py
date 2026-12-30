@@ -24,6 +24,7 @@ import time
 import types
 import urllib.request
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -307,6 +308,29 @@ def test_edits(c, d):
     check("vol=3.121" in body(r), "edits: of a script sent along")
     r = c.call("spec", {"topic": "gear, text3d"})
     check("gear(teeth" in body(r) and "text3d(" in body(r) and "sheet(" not in body(r), "spec: some names, just their lines")
+
+
+def test_parallel_edits(d):
+    m = load_server()
+    path = os.path.join(d, "parallel.pipe")
+    m.get_script({"path": path, "script": "a = box(1)\nb = box(2)\n"}, d)
+    editing, finished = threading.Event(), threading.Event()
+    edit = m.edited
+
+    def hold_first(script, edits):
+        if edits[0] == "box(1)":
+            editing.set()  # the first worker has read the file
+            finished.wait(0.25)  # give an unguarded second worker time to save
+        return edit(script, edits)
+
+    with patch.object(m, "edited", hold_first), ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(m.get_script, {"path": path, "edits": ["box(1)", "box(3)"]}, d)
+        check(editing.wait(5), "edits: first worker read the saved script")
+        second = pool.submit(m.get_script, {"path": "parallel.pipe", "edits": ["box(2)", "box(4)"]}, d)
+        second.add_done_callback(lambda _: finished.set())
+        first.result()
+        second.result()
+    check(m.get_script({"path": path}, d) == "a = box(3)\nb = box(4)\n", "edits: concurrent changes both survive")
 
 
 def test_changes(c, d):
@@ -881,6 +905,7 @@ def main():
         test_protocol(c)
         test_tools(c, d)
         test_edits(c, d)
+        test_parallel_edits(d)
         test_changes(c, d)
         test_batch(c, d)
         test_batch_output_case(d)

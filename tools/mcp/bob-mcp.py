@@ -31,6 +31,7 @@ import tempfile
 import sys
 import threading
 import time
+import weakref
 import zlib
 from decimal import Decimal
 from functools import reduce
@@ -718,6 +719,10 @@ def script_path(path, cwd):
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
 
 
+_script_locks = weakref.WeakValueDictionary()  # only while a worker holds or waits for the file
+_scripts_guard = threading.Lock()
+
+
 def get_script(args, cwd):
     """The script of a call: script, or else what path has, with the edits done. A path keeps it for the next call."""
     script, path, edits = get_str(args, "script"), get_str(args, "path"), args.get("edits")
@@ -726,6 +731,15 @@ def get_script(args, cwd):
             raise ToolError("missing argument: script, or path of a .pipe file that has it")
         return script if edits is None else edited(script, edits)
     full = script_path(path, cwd)
+    # A second worker must read the result of the first edit. Release the lock before running Bob.
+    key = os.path.normcase(os.path.realpath(full))
+    with _scripts_guard:
+        lock = _script_locks.setdefault(key, threading.Lock())
+    with lock:
+        return kept_script(full, script, edits)
+
+
+def kept_script(full, script, edits):
     try:
         old = None
         if os.path.isfile(full):
