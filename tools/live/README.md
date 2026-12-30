@@ -25,6 +25,8 @@ The installers set up the command. From a checkout: `python3 tools/live/bob-live
   Meshes and pictures the script names are watched too.
 - **Render** path traces the current view with Bob and shows the picture beside the model. Finer
   takes longer and is cleaner. Your script is not changed.
+- **GPU instances:** tap a copy to see its zero-based buffer index and size. Double tap to focus
+  on that copy. Select the part in the Parts list to focus on the whole batch.
 - **Skeletons and animations** in the GLB play, pause and scrub.
 
 Relative paths in the script start from the current folder, as with `bob eval`; `--cwd` changes it.

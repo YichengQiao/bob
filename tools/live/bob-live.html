@@ -590,7 +590,7 @@ function instances(s) { // after anything moved, was hidden, picked or changed
     const d = []; b.n = 0;
     for (const n of b.items) if (n.show) for (const c of n.copies || [null]) {
       const m = c ? mul(n.world, c) : n.world;
-      d.push(m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13], m[2], m[6], m[10], m[14], n.fresh ? 1 : 0, n === picked ? 1 : 0); b.n++;
+      d.push(m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13], m[2], m[6], m[10], m[14], n.fresh ? 1 : 0, n === picked && (pickedCopy === undefined || c === n.copies[pickedCopy]) ? 1 : 0); b.n++;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, b.inst); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.DYNAMIC_DRAW);
     if (b.skin) {
@@ -614,7 +614,7 @@ function drawBatch(p, b, lines) {
 }
 
 // ---- camera: goal is where the view is going, cam where it is
-let scene = null, picked = null, wire = false, moved = false, need = true, pulseAt = -1e9, clip = 0, playing = false, clock = 0, last = 0;
+let scene = null, picked = null, pickedCopy, wire = false, moved = false, need = true, pulseAt = -1e9, clip = 0, playing = false, clock = 0, last = 0;
 let goal = {yaw: .6, pitch: .5, dist: 5, at: [0, 0, 0], tan: .36, aspect: 0}, cam = {...goal};
 const dirOf = c => [Math.cos(c.pitch) * Math.sin(c.yaw), Math.sin(c.pitch), Math.cos(c.pitch) * Math.cos(c.yaw)];
 const eyeOf = c => add(c.at, dirOf(c), c.dist);
@@ -727,8 +727,9 @@ function pick(x, y) { // the part and point under a spot on the canvas, by ray a
   return cast(scene, eyeOf(cam), d);
 }
 function cast(s, eye, d, anyHit = false) {
-  let best = 1 / 0, hit = null;
-  for (const q of s.batches) for (const n of q.items) if (n.show) for (const c of q.skin ? [ID] : n.copies || [ID]) {
+  let best = 1 / 0, hit = null, copy;
+  for (const q of s.batches) for (const n of q.items) if (n.show) for (let j = 0; j < (q.skin ? 1 : n.copies?.length ?? 1); j++) {
+    const c = q.skin ? ID : n.copies?.[j] || ID;
     const inv = q.skin ? ID : invert(mul(n.world, c)), o = point(inv, eye), e = vector(inv, d), P = q.skin ? skinned(s, q) : q.p.pos, I = q.p.idx;
     if (!q.skin) { let a = 0, z = 1 / 0; for (let k = 0; k < 3; k++) { const p1 = (q.p.lo[k] - o[k]) / (e[k] || 1e-20), p2 = (q.p.hi[k] - o[k]) / (e[k] || 1e-20); a = Math.max(a, Math.min(p1, p2)); z = Math.min(z, Math.max(p1, p2)); } if (a > z * 1.00001 + 1e-9 || a > best) continue; }
     for (let i = 0; i < I.length; i += 3) {
@@ -739,13 +740,13 @@ function cast(s, eye, d, anyHit = false) {
       const w = (vx * qx + vy * qy + vz * qz) / det;
       if (w > 0 && w < best) {
         if (anyHit) return true; // Sky visibility only needs to know whether the ray is blocked.
-        best = w; hit = n;
+        best = w; hit = n; copy = n.copies && !q.skin ? j : undefined;
       }
     }
   }
-  return hit && {n: hit, at: add(eye, d, best)};
+  return hit && {n: hit, copy, at: add(eye, d, best)};
 }
-function select(n) { picked = n; if (scene) scene.dirty = true; info(); listParts(); draw(); }
+function select(n, copy) { picked = n; pickedCopy = copy; if (scene) scene.dirty = true; info(); listParts(); draw(); }
 
 // ---- pointers: drag turns, right drag or two fingers move, pinch and wheel zoom
 const ptr = new Map(); let tap = null, lastTap = null;
@@ -771,8 +772,12 @@ const drop = e => {
   if (!ptr.delete(e.pointerId) || !scene) return;
   if (e.type === 'pointerup' && tap && e.timeStamp - tap.t < 500) {
     const h = pick(e.clientX, e.clientY);
-    if (lastTap && e.timeStamp - lastTap.t < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 30) { h ? focusPart(h.n) : fit(scene.lo, scene.hi); moved = true; lastTap = null; }
-    else { select(h && h.n !== picked ? h.n : null); lastTap = {x: tap.x, y: tap.y, t: e.timeStamp}; }
+    if (lastTap && lastTap.node === h?.n && lastTap.copy === h?.copy && e.timeStamp - lastTap.t < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 30) { h ? focusPart(h.n, h.copy) : fit(scene.lo, scene.hi); moved = true; lastTap = null; }
+    else {
+      if (h && (h.n !== picked || h.copy !== pickedCopy)) select(h.n, h.copy);
+      else select(null);
+      lastTap = {x: tap.x, y: tap.y, t: e.timeStamp, node: h?.n, copy: h?.copy};
+    }
   }
   tap = null;
 };
@@ -780,7 +785,20 @@ canvas.addEventListener('pointerup', drop); canvas.addEventListener('pointercanc
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => { e.preventDefault(); if (!scene) return; zoom(Math.max(-80, Math.min(80, e.deltaY * (e.deltaMode ? 24 : 1))) * (e.ctrlKey ? .01 : .0016)); moved = true; draw(); }, {passive: false});
 addEventListener('gesturestart', e => e.preventDefault()); // Safari's page zoom
-function focusPart(n) { if (picked !== n) select(n); fit(n.lo, n.hi); moved = true; }
+// Only the selected copy needs its own bounds. The parts list still selects the whole batch.
+function pickedBounds() {
+  if (pickedCopy === undefined) return picked;
+  const m = mul(picked.world, picked.copies[pickedCopy]), lo = [Infinity, Infinity, Infinity], hi = lo.map(x => -x);
+  for (const p of picked.prims) for (let i = 0; i < p.pos.length / 3; i++) {
+    const v = point(m, at3(p.pos, i));
+    for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[k]); hi[k] = Math.max(hi[k], v[k]); }
+  }
+  return {lo, hi};
+}
+function focusPart(n, copy) {
+  if (picked !== n || pickedCopy !== copy) select(n, copy);
+  const {lo, hi} = pickedBounds(); fit(lo, hi); moved = true;
+}
 
 // ---- page
 const unit = m => { // Bob's own units, or metres shown in whatever reads best
@@ -792,6 +810,11 @@ const size = n => { const d = [0, 2, 1].map(k => n.hi[k] - n.lo[k]), u = unit(1)
 function info() {
   const el = $('info'); el.textContent = ''; if (!scene || scene.empty && !scene.parts.length) return;
   const rep = (state.parts || {}), n = picked, b = document.createElement('strong'); b.textContent = n ? n.name : '';
+  if (pickedCopy !== undefined) {
+    b.textContent += ' [' + pickedCopy + ']';
+    el.append(b, ', ' + size(pickedBounds()) + ', ' + big(n.tris / n.copies.length) + ' triangles');
+    return;
+  }
   const faces = n ? rep[n.name] && rep[n.name].faces : Object.values(rep).reduce((a, p) => a + (p.faces || 0), 0), tris = n ? n.tris : scene.parts.reduce((a, p) => a + p.tris, 0);
   el.append(b, (n ? ', ' : '') + size(n || scene) + ', ' + (faces ? big(faces) + ' faces' : big(tris) + ' triangles') + (n ? n.prims[0].mat.name && ', ' + n.prims[0].mat.name : ', grid ' + short(scene.cell * unit(1)[0]) + ' ' + unit(1)[1]));
 }
@@ -873,7 +896,10 @@ function show(buf, rev) {
   if (old) {
     const was = new Map(old.parts.map(n => [n.key, n]));
     for (const n of s.parts) { const o = was.get(n.key); if (!o || o.sum !== n.sum) { n.fresh = s.fresh = true; fresh.push(n.name); } if (o) n.show = o.show; }
-    picked = picked && names.get(picked.key) || null; if (gl) free(old);
+    picked = picked && names.get(picked.key) || null;
+    if (pickedCopy !== undefined && !picked?.copies?.[pickedCopy]) { picked = null; pickedCopy = undefined; }
+    lastTap = null;
+    if (gl) free(old);
   }
   scene = s; $('fly').disabled = false; if (s.fresh) pulseAt = performance.now();
   clips(s, old);

@@ -105,6 +105,17 @@ const [url, script, skin, shots] = process.argv.slice(2);
   await page.evaluate(() => { fit([-1.5, 0, -1], [1.5, 2.2, 2]); snap(); }); await pose(.5); await page.waitForTimeout(200); await shot('skin');
   assert.equal(await page.evaluate(() => scene.batches.find(b => !b.skin).n), 6, 'one box, three translated copies and two rotated copies in one draw');
   near(await page.evaluate(() => scene.nodes[5].copies[1].slice(0, 3)), [0, -1, 0]);
+  // Two nodes share the box mesh. Indices are local to each node's instance buffer.
+  const row = await page.evaluate(() => [-1, 0, 1].map(x => {
+    const h = cast(scene, [x, .2, 4], [0, 0, -1]);
+    focusPart(h.n, h.copy);
+    return [h.n.name, h.copy, goal.at, document.getElementById('info').textContent];
+  }));
+  row.forEach(([name, index, at, label], i) => {
+    assert.equal(name, 'row'); assert.equal(index, i); near(at, [i - 1, .2, 2]);
+    assert(label.startsWith('row [' + i + '], ') && label.endsWith('12 triangles'), label);
+  });
+  await page.evaluate(() => select(null));
   const click = await page.evaluate(() => { const s = document.getElementById('scrub'); s.value = .5; s.dispatchEvent(new Event('input')); return [clock, playing]; });
   assert.deepEqual(click, [1, false]); await page.click('#play'); await page.waitForTimeout(250); assert(await page.evaluate(() => clock !== 1 && playing)); await page.click('#play');
   const e = await page.evaluate(() => gl.getError()); assert.equal(e, 0); assert.deepEqual(bad, []);
