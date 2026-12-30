@@ -446,18 +446,52 @@ function skinned(s, b) { // the posed vertices of a skinned mesh, for picking an
   }
   return out;
 }
+// Extent along one world axis before translation. For a box only the two
+// corners furthest along and against this axis matter, even under a reflection.
+function extent(p, x, y, z, tight) {
+  if (!tight) {
+    const a = p.lo, b = p.hi;
+    return [x * (x < 0 ? b : a)[0] + y * (y < 0 ? b : a)[1] + z * (z < 0 ? b : a)[2],
+            x * (x < 0 ? a : b)[0] + y * (y < 0 ? a : b)[1] + z * (z < 0 ? a : b)[2]];
+  }
+  let lo = Infinity, hi = -Infinity;
+  const v = p.pos;
+  for (let i = 0; i < v.length; i += 3) {
+    const d = x * v[i] + y * v[i + 1] + z * v[i + 2];
+    lo = Math.min(lo, d); hi = Math.max(hi, d);
+  }
+  return [lo, hi];
+}
 function bounds(s) {
   s.lo = [1 / 0, 1 / 0, 1 / 0]; s.hi = [-1 / 0, -1 / 0, -1 / 0];
-  for (const b of s.batches) for (const n of b.items) {
-    n.lo ||= [1 / 0, 1 / 0, 1 / 0]; n.hi ||= [-1 / 0, -1 / 0, -1 / 0];
-    const grow = p => { for (let k = 0; k < 3; k++) { n.lo[k] = Math.min(n.lo[k], p[k]); n.hi[k] = Math.max(n.hi[k], p[k]); } };
-    if (b.skin) { const q = skinned(s, b); for (let i = 0; i < q.length / 3; i++) grow(at3(q, i)); }
-    else for (const c of n.copies || [ID]) {
-      const w = mul(n.world, c), tilted = [1, 2, 4, 6, 8, 9].some(k => Math.abs(w[k]) > 1e-6) && b.p.pos.length * b.items.length < 6e5;
-      if (tilted) for (let i = 0; i < b.p.pos.length / 3; i++) grow(point(w, at3(b.p.pos, i)));
-      else for (let k = 0; k < 8; k++) grow(point(w, [0, 1, 2].map(a => (k >> a & 1 ? b.p.hi : b.p.lo)[a])));
+  for (const b of s.batches) {
+    let last;
+    const spans = [], small = b.p.pos.length * b.items.length < 6e5;
+    for (const n of b.items) {
+      n.lo ||= [1 / 0, 1 / 0, 1 / 0]; n.hi ||= [-1 / 0, -1 / 0, -1 / 0];
+      if (b.skin) {
+        const q = skinned(s, b);
+        for (let i = 0; i < q.length; i++) {
+          const k = i % 3;
+          n.lo[k] = Math.min(n.lo[k], q[i]); n.hi[k] = Math.max(n.hi[k], q[i]);
+        }
+      } else for (const c of n.copies || [null]) {
+        const w = c ? mul(n.world, c) : n.world;
+        // Reuse the projections while only the translation changes.
+        let same = !!last;
+        for (let i = 0; same && i < 12; i++) same = last[i] === w[i];
+        if (!same) {
+          const tight = small && [1, 2, 4, 6, 8, 9].some(k => Math.abs(w[k]) > 1e-6);
+          for (let k = 0; k < 3; k++) spans[k] = extent(b.p, w[k], w[k + 4], w[k + 8], tight);
+          last = w;
+        }
+        for (let k = 0; k < 3; k++) {
+          n.lo[k] = Math.min(n.lo[k], spans[k][0] + w[k + 12]);
+          n.hi[k] = Math.max(n.hi[k], spans[k][1] + w[k + 12]);
+        }
+      }
+      for (let k = 0; k < 3; k++) { s.lo[k] = Math.min(s.lo[k], n.lo[k]); s.hi[k] = Math.max(s.hi[k], n.hi[k]); }
     }
-    for (let k = 0; k < 3; k++) { s.lo[k] = Math.min(s.lo[k], n.lo[k]); s.hi[k] = Math.max(s.hi[k], n.hi[k]); }
   }
   if (s.lo[0] > s.hi[0]) { s.lo = [-1, 0, -1]; s.hi = [1, 1, 1]; s.empty = true; }
   s.mid = mulv(add(s.lo, s.hi), .5); s.rad = Math.max(len(sub(s.hi, s.lo)) / 2, 1e-6);

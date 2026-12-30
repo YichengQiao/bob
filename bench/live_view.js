@@ -13,6 +13,19 @@ const [url, script, skin, shots] = process.argv.slice(2);
   const near = (a, b, e = 1e-4) => a.forEach((x, i) => assert(Math.abs(x - b[i]) < e, a + ' is not ' + b));
   const src = fs.readFileSync(script, 'utf8');
   await page.goto(url); await rev(1);
+  // On this triangle x - y stays nonnegative even though its box reaches -1.
+  // Also check translated and reflected copies, then a plain node with negative scale.
+  const limits = await page.evaluate(() => {
+    const p = {pos: new Float32Array([0,0,0, 2,0,0, 2,1,0]), lo: [0,0,0], hi: [2,1,0]};
+    const turn = [1,1,0,0, -1,1,0,0, 0,0,1,0, 0,0,0,1];
+    const first = {world: turn};
+    const a = {world: turn, copies: [ID, trs([4,0,0], [0,0,0,1], [1,1,1]), trs([0,0,1], [0,0,0,1], [-1,1,1])]};
+    const b = {world: trs([0,-2,0], [0,0,0,1], [-3,2,1])};
+    const s = {batches: [{p, items: [first, a, b]}]};
+    bounds(s);
+    return [first.lo, first.hi, a.lo, a.hi, b.lo, b.hi, s.lo, s.hi];
+  });
+  assert.deepEqual(limits, [[0,0,0], [2,3,0], [-3,-2,0], [6,7,1], [-6,-2,0], [0,0,0], [-6,-2,0], [6,7,1]]);
   assert.equal(await page.evaluate(() => scene.lights.length), 1);
   // The script's camera: Bob's (5,-6,4) is (5,4,6) with y up.
   near(await page.evaluate(() => eyeOf(goal)), [5, 4, 6], 1e-3);
