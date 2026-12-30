@@ -25,7 +25,7 @@ import sys
 from PIL import Image
 
 from glb_merge import keep, tidy
-from glb_shapes import append, numbers, vectors
+from glb_shapes import append, numbers, pack_vectors, write_vectors
 from glb_uv import placed, places, read_glb, write_glb
 
 STRENGTH, COAT = 'KHR_materials_emissive_strength', 'KHR_materials_clearcoat'
@@ -216,7 +216,11 @@ def join(doc, binary, pad=8, most=8192):
             sheet.paste(tile(im.point(table), sizes[t], pad), spots[t])
         sheets[kind] = sheet
 
-    pos, nrm, uvs, order = [], [], [], []
+    # Pack one primitive at a time. Index width depends on the whole atlas.
+    acc = doc['accessors']
+    count = sum(acc[p['attributes']['POSITION']]['count'] for n in parts for p in doc['meshes'][n['mesh']]['primitives'])
+    letter, kind = ('H', 5123) if count <= 65535 else ('I', 5125)
+    pos, nrm, uvs, order = bytearray(), bytearray(), bytearray(), bytearray()
     for node in parts:
         m = where[id(node)]
         turned = sum(m[k] * (m[4 + (k + 1) % 3] * m[8 + (k + 2) % 3] - m[4 + (k + 2) % 3] * m[8 + (k + 1) % 3]) for k in range(3)) < 0
@@ -224,15 +228,27 @@ def join(doc, binary, pad=8, most=8192):
         sign = -1 if turned else 1
         for prim, one in zip(doc['meshes'][node['mesh']]['primitives'], looks(node)):
             t, at = tiles.index(one), prim['attributes']
+            base = len(pos) // 12
+            idx = numbers(doc, binary, prim['indices'])
+            if turned:
+                idx = [k for j in range(0, len(idx), 3) for k in idx[j:j + 3][::-1]]
+            order.extend(struct.pack(f'<{len(idx)}{letter}', *(base + k for k, in idx)))
+            del idx
             p, n = placed(m, *(numbers(doc, binary, at[a]) for a in ('POSITION', 'NORMAL')))
-            idx = [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
-            order += [k for j in range(0, len(idx), 3) for k in (idx[j:j + 3][::-1] if turned else idx[j:j + 3])]
-            pos += p
-            nrm += [(x / d, y / d, z / d) for x, y, z in n for d in (sign * math.hypot(x, y, z) or 1,)]
+            pos.extend(pack_vectors(p))
+            del p
+            unit = [(x / d, y / d, z / d) for x, y, z in n for d in (sign * math.hypot(x, y, z) or 1,)]
+            nrm.extend(pack_vectors(unit))
+            del n, unit
             (x, y), (w, h) = spots[t], sizes[t]
-            pictured = any(index is not None for _, index, _ in one)
-            for u, v in numbers(doc, binary, at['TEXCOORD_0']) if pictured else [(0.5, 0.5)] * len(p):
-                uvs.append(((x + pad + u * w) / wide, (y + pad + v * h) / high))
+            if any(index is not None for _, index, _ in one):
+                uv = numbers(doc, binary, at['TEXCOORD_0'])
+                moved = (((x + pad + u * w) / wide, (y + pad + v * h) / high) for u, v in uv)
+                uvs.extend(struct.pack(f'<{2 * len(uv)}f', *(c for pair in moved for c in pair)))
+                del uv
+            else:
+                centre = struct.pack('<2f', (x + pad + 0.5) / wide, (y + pad + 0.5) / high)
+                uvs.extend(centre * acc[at['POSITION']]['count'])
 
     def texture(im):
         data = io.BytesIO()
@@ -261,14 +277,12 @@ def join(doc, binary, pad=8, most=8192):
         doc['extensionsUsed'] = sorted({*doc.get('extensionsUsed', []), *ext})
     doc.setdefault('materials', []).append(material)
 
-    attributes = {'POSITION': vectors(doc, binary, pos, bounds=True), 'NORMAL': vectors(doc, binary, nrm)}
-    acc = doc['accessors']
-    acc.append({'bufferView': append(doc, binary, struct.pack(f'<{2 * len(uvs)}f', *(x for uv in uvs for x in uv))),
-                'componentType': 5126, 'count': len(uvs), 'type': 'VEC2'})
+    attributes = {'POSITION': write_vectors(doc, binary, pos, bounds=True), 'NORMAL': write_vectors(doc, binary, nrm)}
+    acc.append({'bufferView': append(doc, binary, uvs), 'componentType': 5126, 'count': count, 'type': 'VEC2'})
     attributes['TEXCOORD_0'] = len(acc) - 1
-    letter, kind = ('H', 5123) if len(pos) <= 65535 else ('I', 5125)
-    acc.append({'bufferView': append(doc, binary, struct.pack(f'<{len(order)}{letter}', *order), 34963),
-                'componentType': kind, 'count': len(order), 'type': 'SCALAR'})
+    acc.append({'bufferView': append(doc, binary, order, 34963),
+                'componentType': kind, 'count': len(order) // struct.calcsize('<' + letter), 'type': 'SCALAR'})
+    del pos, nrm, uvs, order
     for node in parts:
         del node['mesh']
     doc['meshes'].append({'name': 'atlas', 'primitives': [

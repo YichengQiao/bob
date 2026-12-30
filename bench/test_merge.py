@@ -241,6 +241,28 @@ class Merge(unittest.TestCase):
                 for p, n in zip(pos, normals):
                     self.assertGreater(sum(x * y for x, y in zip(p, n)), 0)
 
+    def test_atlas_counts_repeated_meshes_and_rebases_reflected_triangles(self):
+        from test_glb_shapes import flat, glb, sheet
+
+        # Two copies of a 32766-vertex mesh, then a reflected triangle or quad.
+        block = [(2 * i + x, y, 0) for i in range(10922) for x, y in ((0, 0), (1, 0), (0, 1))]
+        for last, kind in ((block[:3], 5123), (sheet(flat, 1)[0], 5125)):
+            with self.subTest(kind=kind):
+                doc, binary = glb([('a', block), ('b', last)])
+                for mesh in doc['meshes']:
+                    del mesh['primitives'][0]['attributes']['COLOR_0']
+                doc['nodes'][1]['scale'] = [-1, 1, 1]
+                doc['nodes'].insert(1, {'mesh': 0, 'translation': [0, 2, 0]})
+                doc['scenes'][0]['nodes'].append(2)
+                binary, count, _, apart = glb_atlas.join(doc, binary)
+                self.assertEqual((count, apart), (3, []))
+                prim = doc['meshes'][0]['primitives'][0]
+                self.assertEqual(doc['accessors'][prim['indices']]['componentType'], kind)
+                indices = [i for i, in numbers(doc, binary, prim['indices'])]
+                self.assertEqual(indices[-len(last):], [65534, 65533, 65532, 65535, 65534, 65532][:len(last)])
+                for accessor in prim['attributes'].values():
+                    self.assertEqual(doc['accessors'][accessor]['count'], max(indices) + 1)
+
     def test_atlas_without_room(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN + PICTURED)
         doc, binary = read_glb(self.dir / 'a.glb')
