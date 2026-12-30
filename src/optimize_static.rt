@@ -159,10 +159,13 @@ fn hidden(a: V3, b: V3, c: V3, boxes: &Vec<SolidBox>, eps: Real) -> bool {
     let cross = tri_normal(a,b,c);
     if cross.len2() <= eps * eps { return false; }
     let d = cross.norm_in().mul(eps * 16.0);
-    let shifted = [a.add(d),b.add(d),c.add(d)];
+    // At large coordinates adding d can round back to the original vertex.
+    // Compare the displacement to the margins left on each side of the triangle.
+    let lo = a.min(b).min(c);
+    let hi = a.max(b).max(c);
     for q in boxes {
-        if contained(*q,a) && contained(*q,b) && contained(*q,c)
-            && shifted.iter().all(|p| contained(*q,*p)) {
+        if contained(*q, lo) && contained(*q, hi)
+            && contained(SolidBox { lo: q.lo.sub(lo), hi: q.hi.sub(hi) }, d) {
             return true;
         }
     }

@@ -83,6 +83,15 @@ class OptimizeStatic(unittest.TestCase):
         for name in ('a', 'b'):
             self.assertEqual(orig['materials'][primitive(orig,name)['material']], opt['materials'][primitive(opt,name)['material']])
 
+    def test_far_box_does_not_hide_itself(self):
+        # The outward offset rounds away at 1e9, but the GLB can still represent both faces.
+        a = 'a=box(512,at=(1000000000,1000000000,1000000000))\n'
+        b = 'b=box(512,at=(1000000512,1000000000,1000000000))\n'
+        for scene, counts in ((a, [12]), (a + b, [10, 10])):
+            with self.subTest(scene=scene):
+                doc, _, _ = self.export(scene, optimize=True)
+                self.assertEqual([triangles(doc, n) for n in "ab"[:len(counts)]], counts)
+
     def test_preserve_gap_and_unproved_box(self):
         s = 'a=box(2,2,2)\nb=box(2,2,2,at=(2.0001,0,0))\nopen=mesh([(-4,-4,0),(4,-4,0),(4,4,8),(-4,4,8)],[(0,1,2,3)])\nnear=box(.5,.5,.5,at=(0,3,4))\n'
         a,_,_=self.export(s); b,_,_=self.export(s, optimize=True)
