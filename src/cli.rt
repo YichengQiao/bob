@@ -1630,14 +1630,14 @@ fn decode_pgm(b: &[u8]) -> Option<Height> {
                 *b.at(i) as usize
             };
             i = i.plus(if wide { 2 } else { 1 });
-            px.put(rl((v.min(maxv) as f64) / (maxv as f64)));
+            px.put(rl(v.min(maxv).f64()) / maxv.f64());
             k += 1;
         }
     } else {
         let mut k = 0;
         while k < w.times(h) {
             let v = parse_usize(&pgm_tok(b, &mut i)?)?;
-            px.put(rl((v.min(maxv) as f64) / (maxv as f64)));
+            px.put(rl(v.min(maxv).f64()) / maxv.f64());
             k += 1;
         }
     }
@@ -1650,7 +1650,7 @@ fn decode_pgm(b: &[u8]) -> Option<Height> {
 fn load_height(path: &str) -> Result<Height, Fail> {
     let data = read_bytes("reading ", path)?;
     if data.len() >= 8 && *data.at(0) == 137 && *data.at(1) == 80 {
-        let mut im = Img::new(String::new());
+        let mut im = Img::default();
         if !decode_png(&data, false, &mut im) {
             return Err(words!(m!("can't read the height map "), path, m!(" (PNG, gray or RGB, no interlace)")));
         }
@@ -1666,7 +1666,7 @@ fn load_height(path: &str) -> Result<Height, Fail> {
             None => Err(words!(m!("can't read the height map "), path, m!(" (PGM)"))),
         };
     }
-    let mut im = Img::new(String::new());
+    let mut im = Img::default();
     if decode_hdr(&data, &mut im) {
         let mut px = room(im.w.times(im.h));
         for i in 0..im.w.times(im.h) {
@@ -1674,7 +1674,7 @@ fn load_height(path: &str) -> Result<Height, Fail> {
         }
         return Ok(Height { w: im.w, h: im.h, px });
     }
-    if ends_with_ci(path, ".png") {
+    if kind(path, "png") == 0 {
         return Err(words!(m!("can't read the height map "), path, m!(" (PNG, gray or RGB, no interlace)")));
     }
     Err(words!(m!("can't read the height map "), path, m!(" (PNG, PGM or Radiance .hdr)")))
