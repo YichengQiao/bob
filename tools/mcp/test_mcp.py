@@ -299,6 +299,15 @@ def test_edits(c, d):
                        ([["r = 1"]], "not [old, new]"), ("r", "a list")):
         r = c.call("eval", {"path": file, "edits": edits, "cwd": d})
         check(r["result"]["isError"] and why in body(r) and "r = 1\n" in open(file).read(), "edits: refused, the file as it was: " + body(r))
+    # An earlier edit can leave two overlapping matches. Neither edit may reach the file.
+    r = c.call("eval", {"path": file, "edits": [["r = 1", "r = 111"], ["11", "2"]], "cwd": d})
+    with open(file) as f:
+        check(r["result"]["isError"] and "edit 2" in body(r) and f.read() == "r = 1\ncup = cyl(r, 3)\n",
+              "edits: overlapping matches leave the original script intact")
+    r = c.call("eval", {"script": "part = box(1,1,1)", "edits": ["1,1", "2,3"], "cwd": d})
+    check(r["result"]["isError"] and "give more" in body(r), "edits: overlapping coordinates are ambiguous")
+    r = c.call("eval", {"script": "part = box(1,1,1)", "edits": ["1,1)", "2,3)"], "cwd": d})
+    check(not r["result"]["isError"] and "bbox=[-0.5,-1,-1.5]..[0.5,1,1.5]" in body(r), "edits: more context selects the intended coordinates")
     for args, why in (({"path": "none.pipe"}, "no such file"), ({"path": "cup.txt", "script": text}, ".pipe"), ({}, "missing argument"),
                       ({"path": file, "scripts": {"a": text}}, "not both")):
         r = c.call("eval", dict(args, cwd=d))

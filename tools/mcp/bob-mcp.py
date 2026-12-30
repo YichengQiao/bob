@@ -702,10 +702,11 @@ def edited(script, edits):
     for i, e in enumerate([edits] if edits and all(isinstance(x, str) for x in edits) else edits, 1):
         if not isinstance(e, list) or len(e) != 2 or not all(isinstance(x, str) for x in e) or not e[0]:
             raise ToolError("edit %d is not [old, new]; nothing was changed" % i)
-        n = script.count(e[0])
-        if n > 1:
-            raise ToolError("edit %d: its old text is there %d times: give more of it; nothing was changed" % (i, n))
-        if n == 0:
+        # count() misses overlapping matches such as "1,1" in "1,1,1".
+        at = script.find(e[0])
+        if at != script.rfind(e[0]):
+            raise ToolError("edit %d matches at least 2 times, so nothing was changed. Please give more of the old text." % i)
+        if at < 0:
             near = difflib.get_close_matches(e[0].strip().split("\n")[0], script.split("\n"), 1, 0.4)
             raise ToolError("edit %d: its old text is not in the script; nothing was changed%s" % (i, "; near it: " + near[0] if near else ""))
         script = script.replace(e[0], e[1])
