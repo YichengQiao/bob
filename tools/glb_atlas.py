@@ -184,9 +184,19 @@ def join(doc, binary, pad=8, most=8192):
         spots, wide, high = pack([(w + 2 * pad, h + 2 * pad) for w, h in sizes])
         if wide <= most or not parts:
             break
-        big = tiles[max(range(len(tiles)), key=lambda i: sizes[i][0] * sizes[i][1])]
-        apart += [(n.get('name', 'part'), 'no room') for n in parts if big in looks(n)]
-        parts = [n for n in parts if big not in looks(n)]
+        # The atlas sides are powers of two. Drop pictures that cannot fit even
+        # alone before giving up any larger-area pictures that could fit.
+        limit = 1 << (most.bit_length() - 1) if most >= 16 else 0
+        drop = {one for one, (w, h) in zip(tiles, sizes) if max(w, h) + 2 * pad > limit}
+        if not drop:
+            drop.add(tiles[max(range(len(tiles)), key=lambda i: sizes[i][0] * sizes[i][1])])
+        left = []
+        for node in parts:
+            if drop.isdisjoint(looks(node)):
+                left.append(node)
+            else:
+                apart.append((node.get('name', 'part'), 'no room'))
+        parts = left
     if not parts:
         return binary, 0, None, apart
 
