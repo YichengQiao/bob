@@ -384,6 +384,13 @@ def test_told_changes():
     run = {"x_%d" % i: part() for i in range(3)}
     m.told_changes(rep(a=part(), **run), "h", False)
     check(m.told_changes(rep(a=part()), "h", True) == ["warning: w", "gone: x_0..2", "same checks as before: 1 part"], "changes: a run that is gone")
+    # The second edit finishes first. Reverting it must still show the change.
+    a, b = part(volume=1), part(volume=27)
+    m.told_changes(rep(a=a, b=b), "late", True, 2)
+    late = m.told_changes(rep(a=a, b=a), "late", True, 1)
+    undo = m.told_changes(rep(a=a, b=a), "late", True, 3)
+    check(len(late) == 3 and late[1].startswith("- a:") and late[2].startswith("- b:"), "changes: late eval shows its own parts")
+    check(undo[1].startswith("- b:") and undo[2:] == ["same checks as before: 1 part"], "changes: late eval keeps newer checks")
 
 
 def test_batch(c, d):

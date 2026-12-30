@@ -35,6 +35,7 @@ import weakref
 import zlib
 from decimal import Decimal
 from functools import reduce
+from itertools import count
 from operator import add, floordiv, mul
 from urllib.parse import urlsplit
 
@@ -639,17 +640,23 @@ def compact(part):
     return {k: in_short(v) for k, v in part.items() if k not in ("verts", "tris", "surface_area") and plain.get(k) != v}
 
 
-_checked = {}  # realpath(script): the parts, as exact as --full has them, of the last eval of that file
+_checked = {}  # canonical path: (script revision, exact --full checks of the latest successful eval)
 
 
-def told_changes(rep, file, edits):
+def told_changes(rep, file, edits, revision=0):
     """The lines of a kept script's report. After edits, of the parts only those whose checks are not as the last eval
     of the file had them, and those that leak. They are compared exactly: a hole that moves in a plate leaves the
     4 digits that are shown as they were."""
-    parts, was = rep.get("parts", {}), _checked.get(file)
     if not rep.get("ok"):
         return told(rep)
-    _checked[file] = parts
+    parts = rep.get("parts", {})
+    with _scripts_guard:
+        previous, was = _checked.get(file, (-1, None))
+        if revision < previous:
+            # This eval finished late. Show its own checks without rolling the next comparison back.
+            was = None
+        else:
+            _checked[file] = revision, parts
     if not edits or was is None:
         was = {}
     show = {k: compact(p) for k, p in parts.items() if p != was.get(k) or not p["watertight"]}
@@ -721,22 +728,28 @@ def script_path(path, cwd):
 
 _script_locks = weakref.WeakValueDictionary()  # only while a worker holds or waits for the file
 _scripts_guard = threading.Lock()
+_revisions = count(1)
 
 
 def get_script(args, cwd):
     """The script of a call: script, or else what path has, with the edits done. A path keeps it for the next call."""
+    return script_snapshot(args, cwd)[0]
+
+
+def script_snapshot(args, cwd):
+    """Text, canonical path and read order. Bob can finish these calls in a different order."""
     script, path, edits = get_str(args, "script"), get_str(args, "path"), args.get("edits")
     if path is None:
         if script is None:
             raise ToolError("missing argument: script, or path of a .pipe file that has it")
-        return script if edits is None else edited(script, edits)
+        return (script if edits is None else edited(script, edits)), None, None
     full = script_path(path, cwd)
     # A second worker must read the result of the first edit. Release the lock before running Bob.
     key = os.path.normcase(os.path.realpath(full))
     with _scripts_guard:
         lock = _script_locks.setdefault(key, threading.Lock())
     with lock:
-        return kept_script(full, script, edits)
+        return kept_script(full, script, edits), key, next(_revisions)
 
 
 def kept_script(full, script, edits):
@@ -935,9 +948,8 @@ def tool_eval(args, job):
     if any(args.get(k) is not None for k in ("scripts", "sets", "out_dir")) or args.get("ext"):
         return tool_batch(args, job)
     cwd = work_dir(args)
-    script = get_script(args, cwd)
+    script, path, revision = script_snapshot(args, cwd)
     _, mode = find_bob()
-    path = get_str(args, "path")
     argv = ["eval"] + (["--full"] if path else []) + shape_args(args)
     outs = args.get("out") or []
     if isinstance(outs, str):
@@ -954,8 +966,7 @@ def tool_eval(args, job):
     except ValueError:
         rep = None
     if rep:
-        file = os.path.realpath(script_path(path, cwd))
-        lines = told_changes(rep, file, args.get("edits") and args.get("script") is None)
+        lines = told_changes(rep, path, args.get("edits") and args.get("script") is None, revision)
     else:
         # The text report says the same as the JSON in about half the size; its first line has the time
         # and its last ones the files, which are named below as the host sees them.
