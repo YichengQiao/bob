@@ -217,6 +217,43 @@ class Merge(unittest.TestCase):
         self.assertEqual([m['name'] for m in result['materials']], ['atlas'])
         self.assertEqual(result['meshes'][0]['primitives'][0]['material'], 0)
 
+    def sign_atlas(self, wrap, pad, extra=''):
+        script = f'p = box(1) | unwrap() | mat("sign", texture="sign.png"{extra})'
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        doc, binary = read_glb(self.dir / 'a.glb')
+        doc['samplers'] = [wrap]
+        base = doc['materials'][0]['pbrMetallicRoughness']['baseColorTexture']
+        doc['textures'][base['index']]['sampler'] = 0
+        binary, count, _, apart = glb_atlas.join(doc, binary, pad=pad)
+        self.assertEqual((count, apart), (1, []))
+        base = doc['materials'][0]['pbrMetallicRoughness']['baseColorTexture']
+        image = doc['images'][doc['textures'][base['index']]['source']]
+        view = doc['bufferViews'][image['bufferView']]
+        start = view.get('byteOffset', 0)
+        return Image.open(io.BytesIO(binary[start:start + view['byteLength']]))
+
+    def test_atlas_padding_follows_each_sampler_axis(self):
+        # glb_bake clamps both axes. Also check mixed modes and padding wider than the image.
+        pad = 51
+        with Image.open(self.dir / 'sign.png') as im:
+            for wrap in ({'wrapS': 33071, 'wrapT': 33071}, {'wrapS': 33648}, {'wrapT': 33071}):
+                with self.sign_atlas(wrap, pad) as atlas:
+                    for x, y in ((-1, 3), (48, 24), (-51, 50), (98, -27)):
+                        u = min(47, max(0, x)) if wrap.get('wrapS') == 33071 else x % 48
+                        if wrap.get('wrapS') == 33648 and x // 48 % 2:
+                            u = 47 - u
+                        v = min(23, max(0, y)) if wrap.get('wrapT') == 33071 else y % 24
+                        self.assertEqual(atlas.getpixel((pad + x, pad + y)), im.getpixel((u, v)))
+
+    def test_clamp_also_applies_while_resizing_a_smaller_map(self):
+        im = Image.new('RGB', (2, 1), 'red')
+        im.putpixel((1, 0), (0, 0, 255))
+        im.save(self.dir / 'sign.png')
+        # The roughness map makes this a 16 by 16 tile.
+        with self.sign_atlas({'wrapS': 33071}, 2, ', rough_tex="rough.png"') as atlas:
+            self.assertEqual(atlas.getpixel((2, 2)), (255, 0, 0))
+            self.assertEqual(atlas.getpixel((17, 2)), (0, 0, 255))
+
     def test_atlas_names_what_it_leaves(self):
         (self.dir / 'quad.obj').write_text('v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nvt 3 0\nvt 0 3\nf 1/1 3/3 2/2\nf 1/1 2/2 4/3\nf 2/1 3/2 4/3\nf 3/1 1/2 4/3\n')
         script = PLAIN + REST + 'tiled = load("quad.obj") | mat("t", texture="sign.png")\n'

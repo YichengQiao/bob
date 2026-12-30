@@ -115,21 +115,46 @@ def pack(sizes):
         width *= 2
 
 
-def tile(im, size, pad):
-    """A picture of that size, with `pad` more pixels of it around, as it repeats."""
+def tile(im, size, pad, sampler=None):
+    """A picture of that size, with `pad` more pixels of it around, as its sampler draws them."""
     if im.size == (1, 1):
         w, h = size
         return Image.new('RGB', (w + 2 * pad, h + 2 * pad), im.getpixel((0, 0)))
 
     def around(im, x0, y0):
-        (w, h), out = im.size, Image.new('RGB', (im.width + 2 * x0, im.height + 2 * y0))
-        for x in range(x0 % w - w, out.width, w):
-            for y in range(y0 % h - h, out.height, h):
-                out.paste(im, (x, y))
+        w, h = im.size
+        out = Image.new('RGB', (w + 2 * x0, h + 2 * y0))
+        if all((sampler or {}).get(k, 10497) == 10497 for k in ('wrapS', 'wrapT')):
+            for x in range(x0 % w - w, out.width, w):
+                for y in range(y0 % h - h, out.height, h):
+                    out.paste(im, (x, y))
+            return out
+        out.paste(im, (x0, y0))
+        # Fill the sides first. The top and bottom then include the corners.
+        for axis, (key, margin, span) in enumerate((('wrapS', x0, w), ('wrapT', y0, h))):
+            mode = (sampler or {}).get(key, 10497)
+            clamp = mode == 33071
+            flip = Image.FLIP_TOP_BOTTOM if axis else Image.FLIP_LEFT_RIGHT
+            full = out.width if axis else out.height
+            box = lambda x, n: (0, x, full, x + n) if axis else (x, 0, x + n, full)
+            for offset in range(0, margin, span):
+                length = min(span, margin - offset)
+                mirror = mode == 33648 and (offset // span) % 2 == 0
+                for right in (False, True):
+                    dest = margin + span + offset if right else margin - offset - length
+                    # Clamp stretches the nearest pixel. Mirrored repeats alternate direction.
+                    width = 1 if clamp else length
+                    far = right if clamp or mirror else not right
+                    strip = out.crop(box(margin + (span - width if far else 0), width))
+                    if clamp:
+                        strip = strip.resize((full, length) if axis else (length, full), Image.NEAREST)
+                    elif mirror:
+                        strip = strip.transpose(flip)
+                    out.paste(strip, box(dest, length))
         return out
 
     if im.size != size:
-        # From three by three of it, so that its edges blend into the opposite ones.
+        # The filter sees the same neighbours across each edge as the source sampler.
         w, h = size
         im = around(im, *im.size).resize((3 * w, 3 * h), Image.BILINEAR).crop((w, h, 2 * w, 2 * h))
     return around(im, pad, pad)
@@ -213,7 +238,9 @@ def join(doc, binary, pad=8, most=8192):
                 else:
                     values = [srgb(linear(v / 255) * f) for v in range(256)]
                 table += [min(255, max(0, int(v * 255 + 0.5))) for v in values]
-            sheet.paste(tile(im.point(table), sizes[t], pad), spots[t])
+            sampler = doc['textures'][index].get('sampler') if index is not None else None
+            wrap = doc['samplers'][sampler] if sampler is not None else None
+            sheet.paste(tile(im.point(table), sizes[t], pad, wrap), spots[t])
         sheets[kind] = sheet
 
     pos, nrm, uvs, order = [], [], [], []
