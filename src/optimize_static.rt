@@ -79,6 +79,7 @@ fn boxes_of(m: &Mesh, out: &mut Vec<SolidBox>, eps: Real) {
         if !b.valid { continue; }
         match corner(b, *p, rl(0.0)) {
             Some(c) => {
+                if c >= 8 { b.valid = false; continue; }
                 let bit = 1u8 << c;
                 if b.corners & bit != 0 { b.valid = false; }
                 b.corners |= bit;
@@ -101,6 +102,7 @@ fn boxes_of(m: &Mesh, out: &mut Vec<SolidBox>, eps: Real) {
         if !b.valid { continue; }
         let mut used = 0u8;
         for k in 0..4 {
+            if ids[k] >= 8 { b.valid = false; break; }
             let bit = 1u8 << ids[k];
             let diff = ids[k] ^ ids[(k + 1) % 4];
             if used & bit != 0 || !(diff == 1 || diff == 2 || diff == 4) {
@@ -111,8 +113,9 @@ fn boxes_of(m: &Mesh, out: &mut Vec<SolidBox>, eps: Real) {
         if !b.valid { continue; }
         let mut face = 6usize;
         for axis in 0..3 {
-            let at = ids[0] & (1usize << axis);
-            if ids.iter().all(|x| *x & (1usize << axis) == at) {
+            let mask = 1usize << axis;
+            let at = ids[0] & mask;
+            if ids.iter().all(|x| *x & mask == at) {
                 let n = m.face_normal(f).axis(axis);
                 if (at == 0 && n < rl(-0.999999)) || (at != 0 && n > rl(0.999999)) {
                     face = axis.times(2).plus((at != 0) as usize);
@@ -242,7 +245,7 @@ fn half(sh: &Shaded, i: usize) -> Option<Rect> {
     for k in 0..3 {
         if hi.axis(k)==lo.axis(k) && n.axis(k).abs()>rl(0.999999) { axis=k; }
     }
-    if axis==3 { return None; }
+    if axis>=3 { return None; }
     let (u,v)=((axis+1)%3,(axis+2)%3);
     let area=(hi.axis(u)-lo.axis(u))*(hi.axis(v)-lo.axis(v));
     if area<=rl(0.0) || (len-area).abs()>area*1e-8 { return None; }
@@ -254,7 +257,7 @@ fn half(sh: &Shaded, i: usize) -> Option<Rect> {
         let xi=if p.axis(u)==lo.axis(u) { 0 } else if p.axis(u)==hi.axis(u) { 1 } else { return None; };
         let yi=if p.axis(v)==lo.axis(v) { 0 } else if p.axis(v)==hi.axis(v) { 1 } else { return None; };
         let k=if yi==0 { xi } else { 3usize.minus(xi) };
-        if ids[k]!=u32::MAX { return None; }
+        if k>=4 || ids[k]!=u32::MAX { return None; }
         ids[k]=ix;
     }
     Some(Rect { axis,plus:n.axis(axis)>rl(0.0),lo,hi,ids })
@@ -276,7 +279,7 @@ fn pair(a: Rect,b: Rect) -> Option<Rect> {
 }
 
 fn adjacent(a: Rect,b: Rect) -> Option<Rect> {
-    if a.axis!=b.axis || a.plus!=b.plus || a.lo.axis(a.axis)!=b.lo.axis(b.axis) { return None; }
+    if a.axis>=3 || a.axis!=b.axis || a.plus!=b.plus || a.lo.axis(a.axis)!=b.lo.axis(b.axis) { return None; }
     let (u,v)=((a.axis+1)%3,(a.axis+2)%3);
     let (a,b)=if a.lo.axis(u)>b.lo.axis(u) || a.lo.axis(v)>b.lo.axis(v) { (b,a) } else { (a,b) };
     let ids=if a.hi.axis(u)==b.lo.axis(u) && a.lo.axis(v)==b.lo.axis(v) && a.hi.axis(v)==b.hi.axis(v) && a.ids[1]==b.ids[0] && a.ids[2]==b.ids[3] {
