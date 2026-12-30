@@ -71,6 +71,9 @@ def why_not(doc, binary, node, moving):
             return 'blendshapes'
         if m.get('alphaMode', 'OPAQUE') != 'OPAQUE' or 'KHR_materials_transmission' in ext:
             return 'see-through'
+        # The atlas has a channel for clearcoat strength, but none for its roughness or normals.
+        if ext.get(COAT, {}).keys() & {'clearcoatRoughnessTexture', 'clearcoatNormalTexture'}:
+            return 'clearcoat picture'
         if 'COLOR_0' in prim['attributes']:
             return 'vertex colours'
         # --merge has its clearcoat in the red of the picture of the metal, as here.

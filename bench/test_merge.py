@@ -241,6 +241,32 @@ class Merge(unittest.TestCase):
                 for p, n in zip(pos, normals):
                     self.assertGreater(sum(x * y for x, y in zip(p, n)), 0)
 
+    def test_atlas_keeps_clearcoat_roughness_and_normal_maps(self):
+        script = ('tile = box(1) | unwrap() | mat("tile", texture="tall.png")\n'
+                  'paint = box(1,at=(2,0,0)) | unwrap() | mat("paint", texture="sign.png")\n')
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        for key in ('clearcoatRoughnessTexture', 'clearcoatNormalTexture'):
+            with self.subTest(key=key):
+                doc, binary = read_glb(self.dir / 'a.glb')
+                mat = doc['materials'][doc['meshes'][1]['primitives'][0]['material']]
+                tex = mat.pop('pbrMetallicRoughness')['baseColorTexture']
+                if key == 'clearcoatNormalTexture':
+                    mat['normalTexture'] = dict(tex)  # also supplies the tangent frame for the coat
+                mat['extensions'] = {glb_atlas.COAT: {'clearcoatFactor': 1, 'clearcoatRoughnessFactor': 0.05, key: tex}}
+                doc['extensionsUsed'] = [glb_atlas.COAT]
+                binary, count, _, apart = glb_atlas.join(doc, binary)
+                self.assertEqual((count, apart), (1, [('paint', 'clearcoat picture')]))
+                # The first picture went into the atlas. The remaining map must follow its new index.
+                paint = next(n for n in doc['nodes'] if n.get('name') == 'paint')
+                prim = doc['meshes'][paint['mesh']]['primitives'][0]
+                index = doc['materials'][prim['material']]['extensions'][glb_atlas.COAT][key]['index']
+                self.assertEqual(index, 0)
+                image = doc['images'][doc['textures'][index]['source']]
+                view = doc['bufferViews'][image['bufferView']]
+                start = view.get('byteOffset', 0)
+                with Image.open(io.BytesIO(binary[start:start + view['byteLength']])) as im:
+                    self.assertEqual(im.size, (48, 24))
+
     def test_atlas_without_room(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN + PICTURED)
         doc, binary = read_glb(self.dir / 'a.glb')
