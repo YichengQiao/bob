@@ -208,6 +208,29 @@ class Shapes(unittest.TestCase):
         self.assertGreater(doc['accessors'][prim['attributes']['POSITION']]['count'], count)
         self.assertEqual(colours(), before)
 
+    def test_index_bounds_follow_split_vertices(self):
+        doc, binary = glb([('face', sheet(flat, 1)[0])])
+        prim = doc['meshes'][0]['primitives'][0]
+        idx = doc['accessors'][prim['indices']]
+        idx.update(min=[0], max=[3])
+        add_shapes(doc, binary, [('tilt', *glb([('face', sheet(tilt, 1)[0])], sharp=True))])
+        self.assertEqual(numbers(doc, binary, prim['indices']), [(i,) for i in range(6)])
+        self.assertEqual((idx['min'], idx['max']), ([0], [5]))
+
+    def test_bounds_drop_unused_vertices_in_stored_units(self):
+        points = [(-9, 0, 0), (8, 0, 0), (0, 7, 0), (0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        doc, binary = glb([('face', points)])
+        prim = doc['meshes'][0]['primitives'][0]
+        idx = doc['accessors'][prim['indices']]
+        idx.update(byteOffset=6, count=3, min=[3], max=[5])
+        colour = doc['accessors'][prim['attributes']['COLOR_0']]
+        colour.update(min=[0, 0, 7, 255], max=[5, 0, 7, 255])
+        add_shapes(doc, binary, [('up', *glb([('face', [(x, y, 1) for x, y, _ in points[3:]])]))])
+        pos = doc['accessors'][prim['attributes']['POSITION']]
+        self.assertEqual((pos['min'], pos['max']), ([0, 0, 0], [1, 1, 0]))
+        self.assertEqual((idx['min'], idx['max']), ([0], [2]))
+        self.assertEqual((colour['min'], colour['max']), ([3, 0, 7, 255], [5, 0, 7, 255]))
+
     def test_shapes_after_uvs_on_instances(self):
         def pair(place):
             doc, binary = glb([('panel', sheet(place, 1)[0])], sharp=True)

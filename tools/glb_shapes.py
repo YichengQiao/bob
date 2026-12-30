@@ -214,16 +214,32 @@ def shape_mesh(doc, binary, mesh, prim, private, still, moved):
             new[key] = len(first)
             first.append(c)
         order.append(new[key])
+    del new
+    # Splitting a vertex leaves attribute bounds intact. Dropping an unused one need not.
+    used = len(set(idx))
     prim['attributes'] = {key: private(i) for key, i in prim['attributes'].items()}
     prim['indices'] = private(prim['indices'])
     for index in prim['attributes'].values():
         acc, old = doc['accessors'][index], items(doc, binary, index)
         acc.update(bufferView=append(doc, binary, b''.join(old[idx[c]] for c in first)), count=len(first))
         acc.pop('byteOffset', None)
+        if used < len(old) and ('min' in acc or 'max' in acc):
+            # Even normalized attributes store bounds in integer units.
+            unpack = struct.Struct(f"<{PARTS[acc['type']]}{SIZES[acc['componentType']][0]}").unpack
+            rows = [unpack(old[idx[c]]) for c in first]
+            for key, bound in (('min', min), ('max', max)):
+                if key in acc:
+                    acc[key] = [bound(row[k] for row in rows) for k in range(len(rows[0]))]
+            del rows
     letter, kind = ('H', 5123) if len(first) <= 65535 else ('I', 5125)
     acc = doc['accessors'][prim['indices']]
     acc.update(bufferView=append(doc, binary, struct.pack(f'<{len(order)}{letter}', *order), 34963), componentType=kind)
     acc.pop('byteOffset', None)
+    # Every new vertex is referenced and numbered in order of first use.
+    if 'min' in acc:
+        acc['min'] = [0]
+    if 'max' in acc:
+        acc['max'] = [len(first) - 1]
     less = lambda a, b: tuple(x - y for x, y in zip(a, b))
     prim['targets'] = [{
         'POSITION': vectors(doc, binary, [less(p[c], pos[c]) for c in first], bounds=True),
