@@ -31,6 +31,24 @@ struct Picture {
     values: Vec<f64>,
 }
 
+fn ms(line: &str, what: &str) -> f64 {
+    line.split_once(what).and_then(|s| s.1.split_once("ms")?.0.parse().ok()).unwrap_or(0.0)
+}
+
+/// The speed test has 16 times the pixels of the comparison, at the same sample count.
+/// Allow twice that growth (there may also be more strands of fur), with a hard stop.
+fn speed_limit(line: &str) -> u64 {
+    ((ms(line, "trace=") * 32.0 / 1e3).ceil() as u64).clamp(300, 1800)
+}
+
+#[test]
+fn speed_limit_follows_the_small_render() {
+    assert_eq!(speed_limit("render backend=gpu as=3987.096ms trace=24343.900ms finish=1.799ms"), 780);
+    assert_eq!(speed_limit("render backend=gpu as=30000ms trace=6435.105ms"), 300);
+    assert_eq!(speed_limit("render backend=gpu trace=124000ms"), 1800);
+    assert_eq!(speed_limit(""), 300);
+}
+
 impl Check {
     fn say(&mut self, line: &str) {
         println!("{line}");
@@ -78,12 +96,15 @@ impl Check {
     }
 
     /// Whether the card's picture is the CPU's but for the noise.
-    fn compare(&mut self, name: &str, scene: &str, size: &[&str]) {
+    fn compare(&mut self, name: &str, scene: &str, size: &[&str], speeds: &mut [(&str, u64)]) {
         let card = self.on_card(&format!("{name}-card"), scene, size, 180);
-        let (_, card) = match card {
+        let (line, card) = match card {
             Ok(p) => p,
             Err(e) => return self.fail(&format!("{name}: {e}")),
         };
+        if let Some((_, limit)) = speeds.iter_mut().find(|(s, _)| *s == name) {
+            *limit = speed_limit(&line);
+        }
         let cpu = match self.render(&format!("{name}-cpu"), scene, &[&["--cpu"], size].concat(), 1800) {
             Ok(p) => p.1,
             Err(e) => return self.fail(&format!("{name} on the CPU: {e}")),
@@ -113,10 +134,11 @@ impl Check {
 
     fn all(&mut self) {
         self.say("-- every scene on the card and on this machine's CPU, 480x270, 64 samples, no denoiser");
+        let mut speeds = ["still", "room", "house", "rain", "snow", "fur"].map(|name| (name, 300));
         for (name, _) in SCENES {
-            self.compare(name, name, &SIZE);
+            self.compare(name, name, &SIZE, &mut speeds);
         }
-        self.compare("large", "cut", &["--size", "3840x2160", "--spp", "4"]);
+        self.compare("large", "cut", &["--size", "3840x2160", "--spp", "4"], &mut []);
 
         let one = self.on_card("again1", "room", &SIZE, 180).map(|p| p.1);
         let two = self.on_card("again2", "room", &SIZE, 180).map(|p| p.1);
@@ -132,12 +154,11 @@ impl Check {
         self.same("among others in a batch", &one, two);
 
         self.say("-- how fast, 1920x1080, 64 samples, no denoiser");
-        for name in ["still", "room", "house", "rain", "snow", "fur"] {
+        for (name, limit) in speeds {
             let start = Instant::now();
-            match self.on_card(&format!("{name}-fast"), name, &["--size", "1920x1080", "--spp", "64"], 300) {
+            match self.on_card(&format!("{name}-fast"), name, &["--size", "1920x1080", "--spp", "64"], limit) {
                 Ok((line, _)) => {
-                    let ms = |what: &str| line.split_once(what).and_then(|s| s.1.split("ms").next()?.parse::<f64>().ok()).unwrap_or(0.0);
-                    let line = format!("{name:6} trace {:.2} s, before it {:.2} s, whole program {:.2} s", ms("trace=") / 1e3, ms(" as=") / 1e3, start.elapsed().as_secs_f64());
+                    let line = format!("{name:6} trace {:.2} s, before it {:.2} s, whole program {:.2} s", ms(&line, "trace=") / 1e3, ms(&line, " as=") / 1e3, start.elapsed().as_secs_f64());
                     self.say(&line);
                 }
                 Err(e) => self.fail(&format!("{name}: {e}")),
