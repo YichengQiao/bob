@@ -48,9 +48,12 @@ def look(m):
     at = lambda holder, key: holder.get(key, {}).get('index')
     emit = [x * ext.get(STRENGTH, {}).get('emissiveStrength', 1) for x in m.get('emissiveFactor', (0, 0, 0))]
     normal = m.get('normalTexture', {})
+    coat = ext.get(COAT, {})
+    # The same metallic-roughness picture can supply clearcoat on just one material.
+    finish = 'coat' if 'clearcoatTexture' in coat and coat.get('clearcoatFactor', 0) else 'finish'
     return (('base', at(pbr, 'baseColorTexture'), tuple(pbr.get('baseColorFactor', (1, 1, 1))[:3])),
-            ('finish', at(pbr, 'metallicRoughnessTexture'),
-             (ext.get(COAT, {}).get('clearcoatFactor', 0), pbr.get('roughnessFactor', 1), pbr.get('metallicFactor', 1))),
+            (finish, at(pbr, 'metallicRoughnessTexture'),
+             (coat.get('clearcoatFactor', 0), pbr.get('roughnessFactor', 1), pbr.get('metallicFactor', 1))),
             ('light', at(m, 'emissiveTexture'), tuple(emit)),
             ('normal', normal.get('index'), (normal.get('scale', 1) if normal else 0,) * 2 + (1,)))
 
@@ -75,7 +78,7 @@ def why_not(doc, binary, node, moving):
             return 'vertex colours'
         # --merge has its clearcoat in the red of the picture of the metal, as here.
         coat = {k: v for k, v in ext.get(COAT, {}).items() if k == 'clearcoatTexture'}
-        if coat and coat['clearcoatTexture']['index'] != m['pbrMetallicRoughness'].get('metallicRoughnessTexture', {}).get('index'):
+        if coat and coat['clearcoatTexture']['index'] != m.get('pbrMetallicRoughness', {}).get('metallicRoughnessTexture', {}).get('index'):
             return 'clearcoat picture'
         other = ext.keys() - PLAIN - {COAT}
         if other:
@@ -199,15 +202,13 @@ def join(doc, binary, pad=8, most=8192):
             continue
         sheet = Image.new('RGB', (wide, high), none if kind == 'normal' else 0)
         for t, one in enumerate(tiles):
-            _, index, by = one[i]
+            source, index, by = one[i]
             im = Image.new('RGB', (1, 1), none) if index is None else picture(index)
-            if kind == 'finish' and index is not None and not coated(doc, index):
-                im = Image.merge('RGB', (Image.new('L', im.size, 255), *im.split()[1:]))
             table = []
             for c in range(3):
                 f = by[c] / (top[kind] if kind != 'normal' or c < 2 else 1)
                 if kind == 'finish':
-                    values = [v / 255 * f for v in range(256)]
+                    values = [f] * 256 if c == 0 and source != 'coat' else [v / 255 * f for v in range(256)]
                 elif kind == 'normal':
                     values = [(v / 255 - 0.5) * f + 0.5 for v in range(256)] if index is not None else [v / 255 for v in range(256)]
                 else:
@@ -276,11 +277,6 @@ def join(doc, binary, pad=8, most=8192):
     nodes.append({'name': 'atlas', 'mesh': len(doc['meshes']) - 1})
     scenes[active].setdefault('nodes', []).append(len(nodes) - 1)
     return clean(doc, binary), len(parts), (wide, high), apart
-
-
-def coated(doc, index):
-    """Whether a material has its clearcoat in the red of this picture."""
-    return any(m.get('extensions', {}).get(COAT, {}).get('clearcoatTexture', {}).get('index') == index for m in doc['materials'])
 
 
 def clean(doc, binary):

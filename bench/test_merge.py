@@ -204,6 +204,31 @@ class Merge(unittest.TestCase):
         glb_atlas.write_glb(self.dir / 'b.glb', doc, binary)
         self.same_look(self.dir / 'a.glb', self.dir / 'b.glb')
 
+    def test_clearcoat_is_per_material_even_on_a_shared_picture(self):
+        # Both materials use the green and blue channels. Only a reads clearcoat from red.
+        script = ''.join(f'{name} = box(1,at=({x},0,0)) | unwrap() | mat("{name}",texture="sign.png",clearcoat=1)\n'
+                         for x, name in enumerate(('a', 'b'), 1))
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
+        src, dst = self.dir / 'a.glb', self.dir / 'b.glb'
+        doc, binary = read_glb(src)
+        for m in doc['materials']:
+            pbr = m['pbrMetallicRoughness']
+            pbr['metallicRoughnessTexture'] = pbr.pop('baseColorTexture')
+        doc['materials'][0]['extensions'][glb_atlas.COAT]['clearcoatTexture'] = {'index': 0}
+        write_glb(src, doc, binary)
+        binary, count, _, apart = glb_atlas.join(doc, binary)
+        self.assertEqual((count, apart), (2, []))
+        write_glb(dst, doc, binary)
+        self.same_look(src, dst)
+
+    def test_separate_clearcoat_without_a_pbr_block_stays_apart(self):
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script='a = box(1) | unwrap() | mat("a",texture="sign.png",clearcoat=1)')
+        doc, binary = read_glb(self.dir / 'a.glb')
+        m = doc['materials'][0]
+        m['extensions'][glb_atlas.COAT]['clearcoatTexture'] = m.pop('pbrMetallicRoughness')['baseColorTexture']
+        _, count, _, apart = glb_atlas.join(doc, binary)
+        self.assertEqual((count, apart), (0, [('a', 'clearcoat picture')]))
+
     def test_atlas_with_no_materials(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script='part = box(1)\n')
         src, dst = self.dir / 'a.glb', self.dir / 'b.glb'
