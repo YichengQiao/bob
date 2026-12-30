@@ -164,7 +164,7 @@ bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... 
  --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
  --merge: --scene, but a GLB is one mesh of one material, its colours a small picture (for games). A warning names the rest
  convert reads what load() does and takes the other options. --from: the unit of the numbers in IN (else what a 3MF says, m for GLB, mm); --to: scales them to this unit
- 3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP has plane faces, no cylinders
+ 3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP has plane faces except for cyl(...,analytic=true) before shape edits
  SVG (--draw f.svg): front (from -y), right and top view, the longest side 120 mm, with hidden lines and sizes
  GLB: in metres (from units()). USDZ, USDA, DAE, X3D, WRL: also metres, Y up, names and plain materials; no textures, lights or clips. PLY, OFF, OBJ, STL: the numbers as they are
  --no-strict builds a self-crossing extrude2d/revolve outline with a warning instead of an error

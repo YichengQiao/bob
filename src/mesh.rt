@@ -428,6 +428,8 @@ pub type Shared = Arc<BoxMesh>;
 
 #[derive(Drop, Debug)]
 pub struct Mesh {
+    /// Only a native cylinder made with analytic=true. A working copy starts untagged.
+    pub step_radius: Real,
     pub verts: Vec<V3>,
     pub faces: Vec<Vec<u32>>,
     pub mat: Box<Material>,
@@ -474,11 +476,11 @@ impl Mesh {
     /// A copy of the mesh, out of line.
     #[inline(never)]
     pub fn dup(&self) -> BoxMesh {
-        Box::new(Mesh { verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
+        Box::new(Mesh { step_radius: rl(0.0), verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
     }
     #[inline(never)]
     pub fn new() -> BoxMesh {
-        Box::new(Mesh { verts: Vec::new(), faces: Vec::new(), mat: Box::new(Material::default_mat()), smooth: rl(0.0), pivot: None })
+        Box::new(Mesh { step_radius: rl(0.0), verts: Vec::new(), faces: Vec::new(), mat: Box::new(Material::default_mat()), smooth: rl(0.0), pivot: None })
     }
 
     /// The crease angle to shade with, 0 for flat faces. A part that says nothing is smooth across

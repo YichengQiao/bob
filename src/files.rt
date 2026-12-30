@@ -31,6 +31,9 @@ const PLY: usize = 23;
 const DRAWING: usize = 30;
 // The end of a STEP file.
 const END: usize = 33;
+const DIRECTION: usize = 34;
+const POINT: usize = 35;
+const CYLINDER: usize = 36;
 
 // The lists in `Fill::known`. For each side of the triangles, 3 to one: the side that runs back along it, or
 // `usize::MAX`; the group in one plane that it is in, `ns` has their normals; and the number of the edge
@@ -702,17 +705,55 @@ impl<'a> Fill<'a> {
         for r in &roots {
             if *size.at(*r) != rl(0.0) {
                 self.open(g.plus(*r));
-                let k = self.put(if self.list.is_empty() { SOLID } else { VOIDS }, self.of(MADE, *r));
-                put!(self.lists[0], ',', '#', k);
-                self.ids[1] = style;
-                let k = self.put(STYLED, 0);
-                put!(self.lists[1], Sep, '#', k);
+                self.body(self.of(MADE, *r), style);
             }
         }
         free!(size, roots);
     }
 
-    /// STEP (ISO 10303-21, AP214) in millimetres, Z up: a solid of plane faces for each piece of a part,
+    fn body(&mut self, shell: usize, style: usize) {
+        let k = self.put(if self.list.is_empty() { SOLID } else { VOIDS }, shell);
+        put!(self.lists[0], ',', '#', k);
+        self.ids[1] = style;
+        let k = self.put(STYLED, 0);
+        put!(self.lists[1], Sep, '#', k);
+    }
+
+    /// The rings of make_cyl, after placement. The first two vertices at the seam are
+    /// shared by the caps and the wall. The wall uses the seam in both directions.
+    #[inline(never)]
+    fn cylinder(&mut self, m: &Mesh) {
+        let style = self.base;
+        let n = m.verts.len() / 2;
+        let (a, b) = (*m.verts.at(0), *m.verts.at(n));
+        let mut radial = V3::zero();
+        for i in 0..n {
+            calm();
+            radial = radial.add(a.sub(*m.verts.at(i)));
+        }
+        let x = radial.norm();
+        let r = x.mul(m.step_radius);
+        // The pattern refers back to these eight entities by offset.
+        for v in [b.sub(a).norm(), x] {
+            self.at = v;
+            self.add(DIRECTION);
+        }
+        for p in [a.sub(r), b.sub(r)] {
+            self.at = p.mul(self.size);
+            self.add(POINT);
+        }
+        for p in [a, b] {
+            self.at = p.mul(self.size);
+            self.add(VERTEX);
+        }
+        self.at = V3::splat(m.step_radius * self.size);
+        self.add(CYLINDER);
+        self.base = self.base.plus(28);
+        self.fresh();
+        self.body(self.base, style);
+    }
+
+    /// STEP (ISO 10303-21, AP214) in millimetres, Z up: a solid for each piece of a part,
     /// with the name and the colour of the part. Several parts are an assembly.
     fn step(&mut self) {
         self.add(STEP);
@@ -724,15 +765,19 @@ impl<'a> Fill<'a> {
         for i in 0..self.parts.len() {
             self.part = i;
             let (name, m) = *self.parts.at(i);
-            self.load(name, m);
             self.add(STEP + 1);
             self.base = self.base.plus(7);
-            for p in &mut self.sh.pos {
-                calm();
-                *p = p.mul(self.size);
+            if m.step_radius > rl(0.0) {
+                self.cylinder(m);
+            } else {
+                self.load(name, m);
+                for p in &mut self.sh.pos {
+                    calm();
+                    *p = p.mul(self.size);
+                }
+                self.flats();
+                self.solids();
             }
-            self.flats();
-            self.solids();
             self.add(STEP + 2);
             if !one {
                 self.add(STEP + 4);

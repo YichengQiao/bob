@@ -2189,7 +2189,10 @@ pub fn shared(m: BoxMesh) -> Shared {
 /// The mesh itself: a copy, if others have it too.
 #[inline(never)]
 fn own(m: Shared) -> BoxMesh {
-    Arc::try_unwrap(m).unwrap_or_else(|m| m.dup())
+    let mut m = Arc::try_unwrap(m).unwrap_or_else(|m| m.dup());
+    // Moving a mesh into an operation must forget its primitive just as dup does.
+    m.step_radius = rl(0.0);
+    m
 }
 
 /// `m` smooth up to `angle` if it does not say how smooth it is.
@@ -2198,7 +2201,9 @@ fn smoothed(m: Shared, angle: Real) -> Shared {
     if m.smooth != rl(0.0) || angle == rl(0.0) {
         return m;
     }
+    let r = m.step_radius;
     let mut m = own(m);
+    m.step_radius = r;
     m.smooth = angle;
     shared(m)
 }
@@ -4027,7 +4032,13 @@ impl Interp {
         if k == usize::MAX {
             return Ok(None);
         }
+        // A rigid motion or a change of look keeps the two original rings in order.
+        let r = match a.get(0, w!("part")) {
+            Some(Value::Mesh(p)) if matches!(k, 0..=3 | 22..=25) => p.step_radius,
+            _ => rl(0.0),
+        };
         let mut m = a.base(w!("part"))?;
+        m.step_radius = r;
         Ok(Some(match k {
             /* move translate */ 0 | 1 => {
                 m.transform(&Mat::translate(a.xyz([w!("x"), w!("y"), w!("z")], rl(0.0))));
@@ -5787,7 +5798,11 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
             if r <= rl(0.0) || h <= rl(0.0) {
                 return Err(m!("cyl: r and h must be positive").fail());
             }
-            make_cyl(r, h, segs)
+            let mut m = make_cyl(r, h, segs);
+            if a.boolean(99, w!("analytic"), false) {
+                m.step_radius = r;
+            }
+            m
         }
         /* cone */ 4 => {
             let r0 = a.num(0, w!("r0"), rl(0.5));

@@ -25,3 +25,6 @@ ISO-10303-21;~;HEADER;~;FILE_DESCRIPTION((''),'2;1');~;FILE_NAME('','1980-01-01T
 <g transform="translate(~x ~y)"><path class="h" d="~A"/>~;<path d="~B"/></g>~;
 <g transform="translate(~x ~y) rotate(~z)"><path class="d" d="M0 0H~A"/><text x="~B" y="-1">~k</text></g>~;
 ENDSEC;~;END-ISO-10303-21;~;
+~=DIRECTION('',(~x,~y,~z));~;
+~=CARTESIAN_POINT('',(~x,~y,~z));~;
+~#1=AXIS2_PLACEMENT_3D('',~-5,~-7,~-6);~;~#2=AXIS2_PLACEMENT_3D('',~-4,~-7,~-6);~;~#3=CIRCLE('',~#1,~x);~;~#4=CIRCLE('',~#2,~x);~;~#5=EDGE_CURVE('',~-2,~-2,~#3,.T.);~;~#6=EDGE_CURVE('',~#0,~#0,~#4,.T.);~;~#7=VECTOR('',~-7,1.);~;~#8=LINE('',~-3,~#7);~;~#9=EDGE_CURVE('',~-2,~#0,~#8,.T.);~;~#10=ORIENTED_EDGE('',*,*,~#5,.T.);~;~#11=ORIENTED_EDGE('',*,*,~#9,.T.);~;~#12=ORIENTED_EDGE('',*,*,~#6,.F.);~;~#13=ORIENTED_EDGE('',*,*,~#9,.F.);~;~#14=EDGE_LOOP('',(~#10,~#11,~#12,~#13));~;~#15=FACE_OUTER_BOUND('',~#14,.T.);~;~#16=CYLINDRICAL_SURFACE('',~#1,~x);~;~#17=ADVANCED_FACE('',(~#15),~#16,.T.);~;~#18=ORIENTED_EDGE('',*,*,~#5,.F.);~;~#19=EDGE_LOOP('',(~#18));~;~#20=FACE_OUTER_BOUND('',~#19,.T.);~;~#21=PLANE('',~#1);~;~#22=ADVANCED_FACE('',(~#20),~#21,.F.);~;~#23=ORIENTED_EDGE('',*,*,~#6,.T.);~;~#24=EDGE_LOOP('',(~#23));~;~#25=FACE_OUTER_BOUND('',~#24,.T.);~;~#26=PLANE('',~#2);~;~#27=ADVANCED_FACE('',(~#25),~#26,.T.);~;~#28=CLOSED_SHELL('',(~#17,~#22,~#27));~;

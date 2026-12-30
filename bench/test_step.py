@@ -93,13 +93,16 @@ def shell_volume(s, shell):
 
 
 class StepExport(unittest.TestCase):
-    def export(self, script, *opts):
+    def write(self, script, *opts):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "out.step"
             run = subprocess.run([BOB, "eval", "--scene", *opts, "--out", path, "-"], input=script, text=True,
                                  capture_output=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
-            data = path.read_bytes()
+            return path.read_bytes()
+
+    def export(self, script, *opts):
+        data = self.write(script, *opts)
         self.opencascade(data)
         return Step(data.decode("ascii"))
 
@@ -162,6 +165,53 @@ class StepExport(unittest.TestCase):
     def test_curved_parts_close(self):
         s = self.export('units("mm"); a = torus(10,3) | cut(box(9,9,9,at=(10,0,0))); b = sphere(4,at=(0,0,20)) | add(cyl(r=1,h=12,at=(0,0,20)))')
         self.assertEqual({len(x) for x in self.solids(s).values()}, {1})
+
+    def test_analytic_cylinder(self):
+        def cylinder(n):
+            return self.write(f'units("mm"); pin = cyl(10,20,segs={n},analytic=true)')
+
+        data = cylinder(32)
+        self.assertEqual(data, cylinder(96))
+        s = Step(data.decode("ascii"))
+        self.assertEqual(len(s.of("PLANE")), 2)
+        self.assertEqual(len(s.of("ADVANCED_FACE")), 3)
+        self.assertEqual([float(a[2]) for a in s.of("CIRCLE").values()], [10, 10])
+        for kind in ("CYLINDRICAL_SURFACE", "CLOSED_SHELL", "MANIFOLD_SOLID_BREP"):
+            self.assertEqual(len(s.of(kind)), 1)
+        edges = [(a[3], a[4]) for a in s.of("ORIENTED_EDGE").values()]
+        self.assertCountEqual(edges, [(e, d) for e in s.of("EDGE_CURVE") for d in (".T.", ".F.")])
+        self.assertEqual(len(s.of("EDGE_CURVE")), 3)
+
+    def test_cylinder_placement_in_assembly(self):
+        try:
+            import OCP  # noqa: F401
+        except ImportError:
+            self.skipTest("requires OpenCascade")
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        from bob_cad import inspect_step
+        for n in (7, 32, 96):
+            data = self.write(f'units("cm"); pin = cyl(1,2,segs={n},axis=x,at=(1,2,3),analytic=true) | color(1,0,0); b = box(1)')
+            parts = {p["path"][-1]: p for p in inspect_step(data)["solids"]}
+            self.assertAlmostEqual(parts["b"]["volume"], 1000)
+            pin = parts["pin"]
+            self.assertAlmostEqual(pin["volume"], math.pi * 2000)
+            self.assertLess(math.dist(pin["center"], (10, 20, 30)), 1e-7)
+            wall, = (f for f in pin["surfaces"] if f["type"] == "Cylinder")
+            self.assertFalse(wall["internal"])
+            self.assertAlmostEqual(wall["angle"], math.tau)
+            self.assertAlmostEqual(wall["diameter"], 20)
+            self.assertAlmostEqual(wall["length"], 20)
+            self.assertLess(math.dist(wall["axis"], (1, 0, 0)), 1e-7)
+            self.assertLess(math.dist(wall["origin"], (0, 20, 30)), 1e-7)
+
+    def test_cylinder_fallback(self):
+        for edit in (" | scale(2,1,1)", " | cut(box(4,4,30))", " | bevel(top_rim,0.5)"):
+            part = 'units("mm"); p = cyl(10,20,segs=16{})' + edit
+            self.assertEqual(self.write(part.format(",analytic=true")), self.write(part.format("")))
+        s = self.export('units("mm"); p = cyl(10,20,segs=6)')
+        self.assertEqual(len(s.of("PLANE")), 8)
+        self.assertFalse(s.of("CIRCLE"))
 
     def test_open_parts_are_errors(self):
         with TemporaryDirectory() as folder:
