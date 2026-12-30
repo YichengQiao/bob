@@ -656,6 +656,10 @@ pub struct Grid {
 
 impl Grid {
     pub fn new(boxes: Vec<(V3, V3)>) -> Box<Grid> {
+        Grid::with_limit(boxes, false)
+    }
+
+    pub fn with_limit(boxes: Vec<(V3, V3)>, bounded: bool) -> Box<Grid> {
         let mut lo = V3::splat(rl(1e300));
         let mut hi = V3::splat(rl(-1e300));
         for (a, b) in &boxes {
@@ -685,6 +689,20 @@ impl Grid {
         let mut r: Vec<Cells> = room(count);
         for (a, b) in &g.boxes {
             r.put((g.coord(*a), g.coord(*b)));
+        }
+        // Nested solids can occupy almost every cell. Fall back to one cell
+        // before allocating more than 16 references per solid on average.
+        if bounded {
+            let mut total = 0usize;
+            for (a, b) in &r {
+                total = total.plus(b.0.minus(a.0).up().times(b.1.minus(a.1).up()).times(b.2.minus(a.2).up()));
+                if total > count.times(16) { break; }
+            }
+            if total > count.times(16) {
+                n = (1, 1, 1);
+                g.n = n;
+                for cell in r.iter_mut() { *cell = ((0, 0, 0), (0, 0, 0)); }
+            }
         }
         let (start, idx) = buckets((n.0, n.1), n.0.times(n.1).times(n.2), &r);
         g.start = start;

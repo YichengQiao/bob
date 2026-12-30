@@ -1,6 +1,7 @@
 // Opt-in static GLB export optimization; the scene and rendering stay unchanged.
 // Bounds are used only for verified closed, opaque axis-aligned box components.
 use crate::at::cold::{At, AtMut};
+use crate::csg::Grid;
 use crate::conv::{Strict, ToU32};
 use crate::export::{self, Shaded};
 use crate::export::Take;
@@ -15,12 +16,6 @@ struct BoxCheck {
     corners: u8,
     faces: u8,
     valid: bool,
-}
-
-#[derive(Clone, Copy)]
-pub struct SolidBox {
-    lo: V3,
-    hi: V3,
 }
 
 pub fn opaque_static(m: &Mesh) -> bool {
@@ -49,7 +44,7 @@ fn corner(b: &BoxCheck, p: V3, eps: Real) -> Option<usize> {
 /// Verify each connected 8-vertex / 6-quad component, all six distinct outward
 /// box planes, all eight distinct corners. A mesh AABB alone is not evidence.
 /// Rotated or boolean non-box components are ignored, never treated as solid.
-fn boxes_of(m: &Mesh, out: &mut Vec<SolidBox>, eps: Real) {
+fn boxes_of(m: &Mesh, out: &mut Vec<(V3, V3)>, eps: Real) {
     let nv = m.verts.len();
     if nv < 8 || nv > u32::MAX as usize { return; }
     let mut parent = iota32(nv.u32());
@@ -130,32 +125,32 @@ fn boxes_of(m: &Mesh, out: &mut Vec<SolidBox>, eps: Real) {
     }
     for b in &bs {
         if b.valid && b.corners == 255 && b.faces == 63 {
-            out.put(SolidBox { lo: b.lo, hi: b.hi });
+            out.put((b.lo, b.hi));
         }
     }
 }
 
 /// A moving scene is deliberately left alone. The source meshes are actual
 /// placed/world-space meshes, not glTF instance source meshes.
-pub fn collect(parts: &Vec<(&str, &Mesh)>, takes: &Vec<Take>, eps: Real) -> Vec<SolidBox> {
+pub fn collect(parts: &Vec<(&str, &Mesh)>, takes: &Vec<Take>, eps: Real) -> Box<Grid> {
     let mut boxes = Vec::new();
     for (i, (_, m)) in parts.iter().enumerate() {
         if opaque_static(m) && takes.get(i).map_or(true, |t| t.poses.is_empty() && t.path.is_empty()) {
             boxes_of(m, &mut boxes, eps);
         }
     }
-    boxes
+    Grid::with_limit(boxes, true)
 }
 
-fn contained(b: SolidBox, p: V3) -> bool {
-    p.x >= b.lo.x && p.y >= b.lo.y && p.z >= b.lo.z
-        && p.x <= b.hi.x && p.y <= b.hi.y && p.z <= b.hi.z
+fn contained(lo: V3, hi: V3, p: V3) -> bool {
+    p.x >= lo.x && p.y >= lo.y && p.z >= lo.z
+        && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z
 }
 
 /// Every triangle corner AND a small displacement toward its outward normal
 /// must be inside the same proven box. A box cannot cull its own surface.
 /// Same-facing exterior coincident surfaces are intentionally not culled.
-fn hidden(a: V3, b: V3, c: V3, boxes: &Vec<SolidBox>, eps: Real) -> bool {
+fn hidden(a: V3, b: V3, c: V3, boxes: &Grid, eps: Real) -> bool {
     let cross = tri_normal(a,b,c);
     if cross.len2() <= eps * eps { return false; }
     let d = cross.norm_in().mul(eps * 16.0);
@@ -163,16 +158,14 @@ fn hidden(a: V3, b: V3, c: V3, boxes: &Vec<SolidBox>, eps: Real) -> bool {
     // Compare the displacement to the margins left on each side of the triangle.
     let lo = a.min(b).min(c);
     let hi = a.max(b).max(c);
-    for q in boxes {
-        if contained(*q, lo) && contained(*q, hi)
-            && contained(SolidBox { lo: q.lo.sub(lo), hi: q.hi.sub(hi) }, d) {
-            return true;
-        }
-    }
-    false
+    // A box containing the triangle must cover the cell of its lower corner.
+    boxes.first(lo, lo, &|i: usize| {
+        let (a, b) = *boxes.boxes.at(i);
+        contained(a, b, lo) && contained(a, b, hi) && contained(a.sub(lo), b.sub(hi), d)
+    }) != usize::MAX
 }
 
-pub fn filter(sh: &Shaded, boxes: &Vec<SolidBox>, eps: Real) -> Box<Shaded> {
+pub fn filter(sh: &Shaded, boxes: &Grid, eps: Real) -> Box<Shaded> {
     let mut out = Shaded::none();
     out.pos = sh.pos.clone();
     // No fan shortcut after deleting corners: normals are already computed.

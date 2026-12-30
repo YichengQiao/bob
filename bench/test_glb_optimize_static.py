@@ -92,6 +92,18 @@ class OptimizeStatic(unittest.TestCase):
                 doc, _, _ = self.export(scene, optimize=True)
                 self.assertEqual([triangles(doc, n) for n in "ab"[:len(counts)]], counts)
 
+    def test_cell_boundary_and_overlapping_boxes(self):
+        # At x=0 only the shared faces may go. The outermost box covers the small part
+        # even when many coincident boxes make the grid fall back to a single cell.
+        for copies in (1, 64):
+            with self.subTest(copies=copies):
+                boxes = "".join(f"left_{i}=box(2,at=(-1,0,0))\n" for i in range(copies))
+                doc, _, _ = self.export(boxes + "right=box(2,at=(1,0,0))\ninside=box(.25,at=(-1,0,0))\n", optimize=True)
+                self.assertEqual(triangles(doc, "inside"), 0)
+                self.assertEqual(triangles(doc, "right"), 10)
+                for i in range(copies):
+                    self.assertEqual(triangles(doc, f"left_{i}"), 10)
+
     def test_preserve_gap_and_unproved_box(self):
         s = 'a=box(2,2,2)\nb=box(2,2,2,at=(2.0001,0,0))\nopen=mesh([(-4,-4,0),(4,-4,0),(4,4,8),(-4,4,8)],[(0,1,2,3)])\nnear=box(.5,.5,.5,at=(0,3,4))\n'
         a,_,_=self.export(s); b,_,_=self.export(s, optimize=True)
