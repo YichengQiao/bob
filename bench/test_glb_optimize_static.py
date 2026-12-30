@@ -104,6 +104,19 @@ class OptimizeStatic(unittest.TestCase):
                 for i in range(copies):
                     self.assertEqual(triangles(doc, f"left_{i}"), 10)
 
+    def test_share_only_matching_culled_layouts(self):
+        source = ('a=box(2)\nb=box(2,at=(2,0,0)) | mat("steel")\n'
+                  'c=box(2,at=(4,0,0)) | mat("gold")\nd=box(2,at=(6,0,0))\n')
+        doc, _, _ = self.export(source, optimize=True)
+        a, b, c, d = [primitive(doc, n) for n in "abcd"]
+        self.assertEqual([triangles(doc, n) for n in "abcd"], [10, 8, 8, 10])
+        self.assertNotEqual(b["attributes"]["POSITION"], c["attributes"]["POSITION"])
+        self.assertNotEqual(b["material"], c["material"])
+        self.assertEqual(b["attributes"]["NORMAL"], c["attributes"]["NORMAL"])
+        self.assertEqual(b["indices"], c["indices"])
+        # Equal counts, opposite missing faces.
+        self.assertNotEqual(a["attributes"]["NORMAL"], d["attributes"]["NORMAL"])
+
     def test_preserve_gap_and_unproved_box(self):
         s = 'a=box(2,2,2)\nb=box(2,2,2,at=(2.0001,0,0))\nopen=mesh([(-4,-4,0),(4,-4,0),(4,4,8),(-4,4,8)],[(0,1,2,3)])\nnear=box(.5,.5,.5,at=(0,3,4))\n'
         a,_,_=self.export(s); b,_,_=self.export(s, optimize=True)

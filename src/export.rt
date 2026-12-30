@@ -885,6 +885,9 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
     // its normals: a copy of it set down elsewhere has only the points of its own.
     let mut known: Vec<&Mesh> = Vec::new();
     let mut kept: Vec<(Vec<u32>, usize)> = Vec::new();
+    // Static culling can leave different faces on otherwise identical parts.
+    // Remember the byte ranges and accessor of a few finished layouts instead.
+    let mut layouts: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut mi = 0;
     // A grouped part's node and mesh have their origin at its group's: (group, node).
     let none: Vec<(String, String, V3)> = Vec::new();
@@ -1050,6 +1053,22 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             }
         }
         let len_i = bin.len().minus(off_i);
+        if opt_part {
+            // One normal per position, so matching normal counts also imply the same index width.
+            for (at, normals, indices, acc) in &layouts {
+                calm();
+                if *normals == len_n && *indices == len_i
+                    && bin.span(*at, at.plus(len_n).plus(len_i)) == bin.span(off_n, bin.len()) {
+                    n_nrm = *acc;
+                    own = false;
+                    bin.truncate(off_n);
+                    break;
+                }
+            }
+            if own && layouts.len() < 32 {
+                layouts.put((off_n, len_n, len_i, n_nrm));
+            }
+        }
         while bin.len() % 4 != 0 {
             bin.put(0);
         }
@@ -1222,7 +1241,7 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
     free!(ext_list);
     discard(emitted);
     discard(images);
-    free!(pics, skins, node_ids, nodes, lights_json, known, ext_used, materials, views, accessors, meshes);
+    free!(pics, skins, node_ids, nodes, lights_json, known, layouts, ext_used, materials, views, accessors, meshes);
     free!(paths);
     free!(mat_keys);
     glb_container(json.into_bytes(), bin)
