@@ -2708,44 +2708,25 @@ pub fn section(m: &Mesh, z: Real) -> (Real, usize) {
     ((area * 0.5).abs(), loops)
 }
 
-/// Undirected edge key.
-#[inline(never)]
-fn ekey(a: u32, b: u32) -> u64 {
-    if a < b { pkey(a, b) } else { pkey(b, a) }
+/// Split edges incident to each lower endpoint. Keep earlier levels to sew the rims.
+#[derive(Drop)]
+struct WallMids {
+    head: Vec<usize>,
+    edges: Vec<(u32, u32, usize)>,
 }
 
-/// Index of `key` in a sorted key list, or none.
-#[inline(never)]
-fn key_find(keys: &Vec<u64>, key: u64) -> Option<usize> {
-    let mut lo = 0;
-    let mut hi = keys.len();
-    while lo < hi {
-        let mid = lo.plus(hi).over(2);
-        let k = (*keys.at(mid));
-        if k == key {
-            return Some(mid);
+impl WallMids {
+    #[inline(never)]
+    fn get(&self, a: u32, b: u32) -> Option<u32> {
+        let mut i = *self.head.get(a.min(b) as usize)?;
+        while let Some(&(end, mid, next)) = self.edges.get(i) {
+            if end == a.max(b) {
+                return Some(mid);
+            }
+            i = next;
         }
-        if k < key {
-            lo = mid.plus(1);
-        } else {
-            hi = mid;
-        }
+        None
     }
-    None
-}
-
-/// Sort `keys` and `vals` together by key.
-#[inline(never)]
-fn sort_pairs(keys: &mut Vec<u64>, vals: &mut Vec<u32>) {
-    let ord = sort_order(keys);
-    let mut nk = Vec::with_capacity(keys.len());
-    let mut nv = Vec::with_capacity(vals.len());
-    for i in &ord {
-        nk.push((*keys.at(*i)));
-        nv.push((*vals.at(*i)));
-    }
-    *keys = nk;
-    *vals = nv;
 }
 
 /// Radial offset of `p` from the cylinder axis through `o` along `ax`.
@@ -2836,10 +2817,9 @@ fn height_sample(h: &Height, u: Real, v: Real) -> Real {
 
 /// Midpoint of edge `a`-`b`, created on first use and projected onto the cylinder.
 #[inline(never)]
-fn take_mid(m: &mut Mesh, keys: &mut Vec<u64>, mids: &mut Vec<u32>, a: u32, b: u32, o: V3, ax: usize) -> u32 {
-    let key = ekey(a, b);
-    if let Some(i) = key_find(keys, key) {
-        return (*mids.at(i));
+fn take_mid(m: &mut Mesh, mids: &mut WallMids, a: u32, b: u32, o: V3, ax: usize) -> u32 {
+    if let Some(id) = mids.get(a, b) {
+        return id;
     }
     let pa = (*m.verts.at(a as usize));
     let pb = (*m.verts.at(b as usize));
@@ -2847,24 +2827,29 @@ fn take_mid(m: &mut Mesh, keys: &mut Vec<u64>, mids: &mut Vec<u32>, a: u32, b: u
     let r = (cyl_r(pa, o, ax) + cyl_r(pb, o, ax)) * 0.5;
     let p = if r > rl(1e-12) { cyl_set_r(mid, o, ax, r) } else { mid };
     let id = m.add_vert(p);
-    keys.push(key);
-    mids.push(id);
-    sort_pairs(keys, mids);
+    let head = mids.head.at_mut(a.min(b) as usize);
+    let i = mids.edges.len();
+    mids.edges.put((a.max(b), id, *head));
+    *head = i;
     id
 }
 
 /// Split every marked wall face once, projecting new vertices onto the cylinder.
 #[inline(never)]
-fn split_walls(m: &mut Mesh, wall: &mut Vec<bool>, keys: &mut Vec<u64>, mids: &mut Vec<u32>, o: V3, ax: usize) {
+fn split_walls(m: &mut Mesh, wall: &mut Vec<bool>, mids: &mut WallMids, o: V3, ax: usize) {
+    while mids.head.len() < m.verts.len() {
+        mids.head.put(usize::MAX);
+    }
     let nf = m.faces.len();
     let mut fi = 0;
     while fi < nf {
+        calm();
         if (*wall.at(fi)) {
             let f = (*m.faces.at(fi)).clone();
             let k = f.len();
             let mut i = 0;
             while i < k {
-                take_mid(m, keys, mids, (*f.at(i)), (*f.at((i.plus(1)) % k)), o, ax);
+                take_mid(m, mids, (*f.at(i)), (*f.at((i.plus(1)) % k)), o, ax);
                 i = i.plus(1);
             }
         }
@@ -2880,7 +2865,7 @@ fn split_walls(m: &mut Mesh, wall: &mut Vec<bool>, keys: &mut Vec<u64>, mids: &m
             nw.push(false);
         } else if f.len() == 3 {
             let (a, b, c) = ((*f.at(0)), (*f.at(1)), (*f.at(2)));
-            let (ab, bc, ca) = (take_mid(m, keys, mids, a, b, o, ax), take_mid(m, keys, mids, b, c, o, ax), take_mid(m, keys, mids, c, a, o, ax));
+            let (ab, bc, ca) = (take_mid(m, mids, a, b, o, ax), take_mid(m, mids, b, c, o, ax), take_mid(m, mids, c, a, o, ax));
             faces.push(vec![a, ab, ca]);
             faces.push(vec![ab, b, bc]);
             faces.push(vec![ca, bc, c]);
@@ -2892,10 +2877,10 @@ fn split_walls(m: &mut Mesh, wall: &mut Vec<bool>, keys: &mut Vec<u64>, mids: &m
         } else if f.len() == 4 {
             let (a, b, c, d) = ((*f.at(0)), (*f.at(1)), (*f.at(2)), (*f.at(3)));
             let (ab, bc, cd, da) = (
-                take_mid(m, keys, mids, a, b, o, ax),
-                take_mid(m, keys, mids, b, c, o, ax),
-                take_mid(m, keys, mids, c, d, o, ax),
-                take_mid(m, keys, mids, d, a, o, ax),
+                take_mid(m, mids, a, b, o, ax),
+                take_mid(m, mids, b, c, o, ax),
+                take_mid(m, mids, c, d, o, ax),
+                take_mid(m, mids, d, a, o, ax),
             );
             let ctr_p = (*m.verts.at(a as usize)).add(*m.verts.at(b as usize)).add(*m.verts.at(c as usize)).add(*m.verts.at(d as usize)).mul(rl(0.25));
             let rr = (cyl_r(*m.verts.at(a as usize), o, ax) + cyl_r(*m.verts.at(b as usize), o, ax) + cyl_r(*m.verts.at(c as usize), o, ax) + cyl_r(*m.verts.at(d as usize), o, ax)) * 0.25;
@@ -2933,54 +2918,33 @@ fn split_walls(m: &mut Mesh, wall: &mut Vec<bool>, keys: &mut Vec<u64>, mids: &m
     *wall = nw;
 }
 
-/// Vertices along original edge `a`-`b`, from `a` to `b`, including both ends.
+/// Insert just the intermediate vertices in the direction of the rim edge.
 #[inline(never)]
-fn edge_chain(keys: &Vec<u64>, mids: &Vec<u32>, a: u32, b: u32, out: &mut Vec<u32>) {
-    out.push(a);
-    fill_chain(keys, mids, a, b, out);
-    out.push(b);
-}
-
-#[inline(never)]
-fn fill_chain(keys: &Vec<u64>, mids: &Vec<u32>, a: u32, b: u32, out: &mut Vec<u32>) {
-    if let Some(i) = key_find(keys, ekey(a, b)) {
-        let mid = (*mids.at(i));
-        fill_chain(keys, mids, a, mid, out);
-        out.push(mid);
-        fill_chain(keys, mids, mid, b, out);
+fn fill_chain(mids: &WallMids, a: u32, b: u32, out: &mut Vec<u32>) {
+    if let Some(mid) = mids.get(a, b) {
+        fill_chain(mids, a, mid, out);
+        out.put(mid);
+        fill_chain(mids, mid, b, out);
     }
 }
 
 /// Insert subdivided rim vertices into faces that were not themselves split.
 #[inline(never)]
-fn sew_faces(m: &mut Mesh, wall: &Vec<bool>, keys: &Vec<u64>, mids: &Vec<u32>) {
-    let mut faces = Vec::with_capacity(m.faces.len());
-    let mut fi = 0;
-    while fi < m.faces.len() {
-        let f = m.faces.at(fi);
-        if (*wall.at(fi)) || keys.is_empty() {
-            faces.push(f.clone());
-        } else {
-            let mut nf = Vec::new();
-            let k = f.len();
-            let mut i = 0;
-            while i < k {
-                let a = (*f.at(i));
-                let b = (*f.at((i.plus(1)) % k));
-                let mut chain = Vec::new();
-                edge_chain(keys, mids, a, b, &mut chain);
-                let mut j = 0;
-                while j.plus(1) < chain.len() {
-                    nf.push((*chain.at(j)));
-                    j = j.plus(1);
-                }
-                i = i.plus(1);
-            }
-            faces.push(nf);
-        }
-        fi = fi.plus(1);
+fn sew_faces(m: &mut Mesh, wall: &Vec<bool>, mids: &WallMids) {
+    if mids.edges.is_empty() {
+        return;
     }
-    m.faces = faces;
+    for (fi, f) in m.faces.iter_mut().enumerate() {
+        if !*wall.at(fi) {
+            let mut nf = Vec::new();
+            for i in 0..f.len() {
+                let a = *f.at(i);
+                nf.put(a);
+                fill_chain(mids, a, *f.at(i.plus(1).modulo(f.len())), &mut nf);
+            }
+            *f = nf;
+        }
+    }
 }
 
 /// Wrap a height map around the cylindrical outer wall of `m` and push that wall
@@ -3037,34 +3001,17 @@ pub fn displace_cyl(m: &Mesh, img: &Height, strength: Real, midlevel: Real, z0: 
         }
         fi = fi.plus(1);
     }
-    let mut keys: Vec<u64> = Vec::new();
-    let mut mids: Vec<u32> = Vec::new();
+    let mut mids = WallMids { head: Vec::new(), edges: Vec::new() };
     let mut sd = subdivs.min(5);
     while sd > 0 && o.faces.len().times(4) > 120000 {
         sd = sd.minus(1);
     }
     let mut s = 0;
     while s < sd {
-        // Record every wall-edge midpoint so rim faces can be sewn afterwards.
-        let nf = o.faces.len();
-        let mut fi = 0;
-        while fi < nf {
-            calm();
-            if (*wall.at(fi)) {
-                let f = (*o.faces.at(fi)).clone();
-                let k = f.len();
-                let mut i = 0;
-                while i < k {
-                    take_mid(&mut o, &mut keys, &mut mids, (*f.at(i)), (*f.at((i.plus(1)) % k)), origin, ax);
-                    i = i.plus(1);
-                }
-            }
-            fi = fi.plus(1);
-        }
-        split_walls(&mut o, &mut wall, &mut keys, &mut mids, origin, ax);
+        split_walls(&mut o, &mut wall, &mut mids, origin, ax);
         s = s.plus(1);
     }
-    sew_faces(&mut o, &wall, &keys, &mids);
+    sew_faces(&mut o, &wall, &mids);
     // Caps and rims: any vertex that still belongs to a cap-like face stays exact.
     let mut frozen = filled(o.verts.len(), false);
     fi = 0;
