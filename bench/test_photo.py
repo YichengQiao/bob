@@ -70,6 +70,25 @@ render(size=(320,240), spp=16, ground=false, denoise=false, exposure=0, bloom=0)
         edge = lambda more: max(p[0] for p in pixels(run(script % more, "a.png"))[120][230:250])
         self.assertGreater(edge(""), edge(", round=0") + 15)
 
+    def test_highlight_crosses_the_diagonals_of_a_thin_rim(self):
+        # The two sides of this lip are closer than the default rounding radius.
+        script = """units("m")
+bowl = revolve([(0.030,0),(0.048,0.030),(0.060,0.056),(0.059,0.0562),(0.047,0.032),(0.029,0.004)], segs=64) | mat("glaze", color=(0.03,0.03,0.035), roughness=0.1, clearcoat=0.8%s) | smooth(60)
+light("area", at=(-0.4,0.35,0.4), look=(0,0,0.04), power=9, size=0.25)
+world(color=(0.55,0.55,0.55), strength=0.4)
+camera((0,-0.30,0.15), (0,0,0.04), fov=26)
+ground(color=(0.18,0.17,0.16), roughness=0.6)
+render(size=(450,320), spp=16, studio=false, tonemap=agx)
+"""
+        def lit_columns(more):
+            rows = pixels(run(script % more, "rim.png"))
+            return sum(max(row[x][0] for row in rows[143:165]) > 150 for x in range(98, 126))
+
+        # The glint on the near left runs through the strip, including the half of
+        # each quad away from the outer edge. Switching off rounding leaves the sharp profile.
+        self.assertGreaterEqual(lit_columns(""), 25)
+        self.assertLessEqual(lit_columns(", round=0"), 3)
+
     def test_the_lens_is_focused_on_the_part(self):
         script = """near = box(0.05) | mat("neon", color=(1,1,1))
 far = box(0.45,0.05,1.5) | move(0.35,1,0) | mat("neon", color=(1,1,1))

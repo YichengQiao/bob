@@ -4801,7 +4801,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
 
 /// Puts in `edges`, for each edge of a triangle, the normal of the face across it if the two meet at more
 /// than `crease` degrees, else zero. Gives how many triangles are in it before these.
-fn hard_edges(sh: &Shaded, crease: Real, edges: &mut Vec<V3>) -> u32 {
+fn hard_edges(sh: &mut Shaded, crease: Real, radius: Real, edges: &mut Vec<V3>) -> u32 {
     let mut sides: Vec<V3> = Vec::new();
     // The side across from each corner.
     let mut keys: Vec<u64> = Vec::new();
@@ -4827,7 +4827,43 @@ fn hard_edges(sh: &Shaded, crease: Real, edges: &mut Vec<V3>) -> u32 {
         last = *e;
     }
     free!(keys, sides);
+    round_strips(sh, edges, base, radius);
     (base / 3).u32_in()
+}
+
+/// A narrow strip between two hard edges can be thinner than the rounding radius.
+/// Each triangle sees just one wall. Interpolate between both rims across the diagonal.
+#[inline(never)]
+fn round_strips(sh: &mut Shaded, edges: &mut Vec<V3>, base: usize, radius: Real) {
+    if radius <= rl(0.0) || sh.fan.is_empty() { return; }
+    // Collect each wall at both ends of the edge, shared by the smooth fan on this side.
+    let mut walls = filled(sh.idx.len(), V3::zero());
+    for i in 0..sh.idx.len() {
+        let n = *edges.at(base.plus(i));
+        if n.len2() > rl(0.0) {
+            for j in [next(i), next(next(i))] {
+                let w = walls.at_mut(*sh.fan.at(j) as usize);
+                *w = w.add(n);
+            }
+        }
+    }
+    for i in 0..sh.idx.len() {
+        let n = *edges.at(base.plus(i));
+        if n.len2() <= rl(0.0) { continue; }
+        let j = next(i);
+        let k = next(j);
+        if edges.at(base.plus(j)).len2() > rl(0.0) || edges.at(base.plus(k)).len2() > rl(0.0) { continue; }
+        let wall = |c: usize| *walls.at(*sh.fan.at(c) as usize);
+        if n.dot(wall(i)) >= rl(0.0) || n.dot(wall(j)) <= rl(0.0) || n.dot(wall(k)) <= rl(0.0) { continue; }
+        let side = sh.at(k).sub(sh.at(j));
+        if side.cross(sh.at(i).sub(sh.at(j))).len() > radius * side.len() { continue; }
+        for c in [i, j, k] {
+            let m = wall(c).norm();
+            *sh.nrm.at_mut(c) = sh.nrm.at(c).add(m).norm();
+        }
+        *edges.at_mut(base.plus(i)) = V3::zero();
+    }
+    free!(walls);
 }
 
 /// x, from 0 to 255, as a byte.
@@ -5104,7 +5140,7 @@ impl Made {
     fn add(&mut self, m: &Mesh, film: bool, sc: &Scene, rs: &RenderSettings, unit: Real, lo: &mut V3, hi: &mut V3) {
         let Made { bvh, mats, tex, edges, like, .. } = self;
         let Bvh { tris, attrs, .. } = bvh;
-        let sh = shade(m);
+        let mut sh = shade(m);
         let mut mt = (*m.mat).clone();
         (mt.alpha, mt.cut) = sc.cut(&mt);
         if rs.photo && mt.fin == 0 {
@@ -5124,7 +5160,7 @@ impl Made {
                 mt.fx.x = fmin(s * 0.008, rl(0.005) / unit + s * 0.002);
             }
         }
-        let mut eb = if mt.fx.x > rl(0.0) || mt.fur().is_some() || film && mt.emissive.max_comp() > rl(0.0) { hard_edges(&sh, m.crease(), edges) } else { u32::MAX };
+        let mut eb = if mt.fx.x > rl(0.0) || mt.fur().is_some() || film && mt.emissive.max_comp() > rl(0.0) { hard_edges(&mut sh, m.crease(), mt.fx.x, edges) } else { u32::MAX };
         eb = uv_records(&mut mt, &sh.uv, eb, edges);
         let mut flat: Vec<Tri> = Vec::new();
         if bent {
