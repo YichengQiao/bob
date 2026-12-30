@@ -827,15 +827,14 @@ def tool_batch(args, job):
     """Many models in one bob run: scripts {name: script}, each with every variant in sets."""
     scripts = args.get("scripts")
     cwd = work_dir(args)
-    if scripts is None:
-        scripts = {"model": get_script(args, cwd)}
-    elif any(args.get(k) is not None for k in ("script", "path", "edits")):
-        raise ToolError("give script or scripts, not both")
-    if not isinstance(scripts, dict) or not scripts or not all(isinstance(v, str) for v in scripts.values()):
-        raise ToolError("scripts must be an object {name: script}")
-    for n in scripts:
-        if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$", n):
-            raise ToolError("%r: a name is letters, digits, _ . -" % n)
+    if scripts is not None:
+        if any(args.get(k) is not None for k in ("script", "path", "edits")):
+            raise ToolError("give script or scripts, not both")
+        if not isinstance(scripts, dict) or not scripts or not all(isinstance(v, str) for v in scripts.values()):
+            raise ToolError("scripts must be an object {name: script}")
+        for n in scripts:
+            if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$", n):
+                raise ToolError("%r: a name is letters, digits, _ . -" % n)
     sets = args.get("sets") or []
     if not isinstance(sets, list):
         raise ToolError("sets must be a list")
@@ -866,7 +865,7 @@ def tool_batch(args, job):
             raise ToolError("cannot create %s: %s" % (full, e))
         # cwd and out_dir may be on volumes with different case rules.
         seen = {}
-        for name in scripts:
+        for name in scripts or ():
             other = seen.setdefault(name.lower(), name)
             if other != name:
                 if case_insensitive(full):
@@ -876,6 +875,9 @@ def tool_batch(args, job):
     for e in exts:
         argv += ["--ext", e]
     argv += ["--" + k for k in ("scene", "merge") if args.get(k)]
+    # get_script can write the file. Check the options first so a rejected call can be retried.
+    if scripts is None:
+        scripts = {"model": get_script(args, cwd)}
     # The scripts go in a folder inside cwd, so that bob reaches them in Docker and WSL too.
     tmp = tempfile.mkdtemp(prefix=".bob-batch-", dir=cwd)
     try:
@@ -921,7 +923,6 @@ def tool_eval(args, job):
     if any(args.get(k) is not None for k in ("scripts", "sets", "out_dir")) or args.get("ext"):
         return tool_batch(args, job)
     cwd = work_dir(args)
-    script = get_script(args, cwd)
     _, mode = find_bob()
     path = get_str(args, "path")
     argv = ["eval"] + (["--full"] if path else []) + shape_args(args)
@@ -934,6 +935,7 @@ def tool_eval(args, job):
         argv += ["--out", prepare_out(o, cwd, mode, MESH_EXTS)]
     argv += ["--" + k for k in ("scene", "merge") if args.get(k)]
     argv.append("-")
+    script = get_script(args, cwd)
     code, out, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(120), job)
     try:
         rep = json.loads(out) if path else None
@@ -963,7 +965,6 @@ def render_paths(cwd, out, written, path=os.path):
 def tool_render(args, job):
     out = get_str(args, "out", True)
     cwd = work_dir(args)
-    script = get_script(args, cwd)
     _, mode = find_bob()
     argv = ["eval", "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
     size = get_str(args, "size")
@@ -984,6 +985,7 @@ def tool_render(args, job):
     show = get_int(args, "show", 0, 8192)
     show = SHOW_WIDTH if show is None else show
     argv.append("-")
+    script = get_script(args, cwd)
     code, stdout, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(900), job)
     try:
         rep = json.loads(stdout)

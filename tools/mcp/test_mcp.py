@@ -305,6 +305,13 @@ def test_edits(c, d):
         check(r["result"]["isError"] and why in body(r), "edits: " + body(r))
     r = c.call("eval", {"script": text, "edits": [["r = 0.5", "r = 1"]], "cwd": d})
     check("vol=3.121" in body(r), "edits: of a script sent along")
+    for tool, bad in (("eval", {"out": ["cup.png"]}), ("eval", {"sets": [{}]}), ("render", {"out": "cup.png", "spp": 0})):
+        c.call("eval", {"path": file, "script": text, "cwd": d})
+        edit = {"path": file, "edits": ["r = 0.5", "r = 1"], "cwd": d}
+        r = c.call(tool, dict(edit, **bad))
+        check(r["result"]["isError"] and open(file).read() == text, "edits: bad %s options leave the script alone: %s" % (tool, bad))
+        r = c.call("eval", edit)
+        check(not r["result"]["isError"] and "vol=3.121" in body(r), "edits: retry after bad %s options" % tool)
     r = c.call("spec", {"topic": "gear, text3d"})
     check("gear(teeth" in body(r) and "text3d(" in body(r) and "sheet(" not in body(r), "spec: some names, just their lines")
 
