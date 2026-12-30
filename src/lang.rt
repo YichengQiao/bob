@@ -1044,6 +1044,8 @@ pub struct Scene {
     pub images: Vec<Arc<Img>>,
     pub tex: Vec<String>,
     pub clips: Vec<Clip>,
+    /// Optional static GLB export cleanup; does not affect the evaluated scene.
+    pub optimize_static: bool,
     /// Metres a second that a ready-made motion of this clip covers.
     pub speed: Real,
 }
@@ -1087,6 +1089,7 @@ impl Scene {
             images: Vec::new(),
             tex: Vec::new(),
             clips: Vec::new(),
+            optimize_static: false,
             speed: rl(0.0),
             last: String::new(),
             lights: Vec::new(),

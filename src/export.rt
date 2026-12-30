@@ -868,6 +868,16 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
         Some(sc) => sc.glb_instances.as_ref(),
         None => None,
     };
+    // Do not change instance sharing, animated/rigged scenes, or strand primitives.
+    let optimized = scene.map_or(false, |s| s.optimize_static) && whole.is_none()
+        && groups.map_or(true, |g| g.groups == 0)
+        && spans.iter().all(|s| s.n <= 1 && s.name.is_empty())
+        && takes.iter().all(|t| t.poses.is_empty() && t.path.is_empty())
+        && parts.iter().all(|(_, m)| m.mat.bind().is_none() && m.mat.rest == 0 && m.mat.fur().is_none());
+    let opt_unit = scene.map_or(rl(1.0), |s| unit_mm(&s.units) * 0.001);
+    let opt_eps = rl(1e-9) / fmax(opt_unit, rl(1e-12));
+    let opt_q = rl(1e-6) / fmax(opt_unit, rl(1e-12));
+    let opt_boxes = if optimized { crate::optimize_static::collect(parts, takes, opt_eps) } else { Vec::new() };
     // The mesh of each group of copies; usize::MAX until it is written.
     let mut emitted = filled(groups.map_or(0, |g| g.groups), usize::MAX);
     let mut ext_used: Vec<usize> = Vec::new();
@@ -959,13 +969,17 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             put!(nodes, w!(",\"mesh\":"), index, '}');
             continue;
         }
-        let still = take.is_none() && m.mat.uv().is_empty();
+        let opt_part = optimized && !coat && grp.is_none() && take.is_none() && path.is_none() && crate::optimize_static::opaque_static(m);
+        let still = !opt_part && take.is_none() && m.mat.uv().is_empty();
         let as_one = if still { twin(&known, m).filter(|i| known.at(*i).smooth == m.smooth) } else { None };
         let own_sh;
         let soup = if let Some(a) = one {
             &a.soup
         } else {
-            own_sh = if as_one.is_none() { shade(m) } else { Shaded::none() };
+            own_sh = if as_one.is_none() {
+                let sh = shade(m);
+                if opt_part { crate::optimize_static::filter(&sh, &opt_boxes, opt_eps) } else { sh }
+            } else { Shaded::none() };
             &own_sh
         };
         if as_one.is_none() && soup.idx.is_empty() {
@@ -986,7 +1000,8 @@ pub fn glb(parts: &Vec<(&str, &Mesh)>, whole: Option<&Merged>, scene: Option<&Sc
             mi = mi.plus(1);
         }
         let mut src = take.map_or(Vec::new(), |t| t.corners());
-        let mut sh = weld(soup, &mut src);
+        let mut sh = if opt_part { crate::optimize_static::weld_static(soup, opt_q) } else { weld(soup, &mut src) };
+        if opt_part { crate::optimize_static::finish(&mut sh); }
         let mut from: Vec<u32> = Vec::new();
         let (mut n_nrm, mut own) = (n_acc.plus(1), true);
         if let Some(i) = as_one {

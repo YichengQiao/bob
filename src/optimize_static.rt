@@ -1,0 +1,432 @@
+// Opt-in static GLB export optimization; the scene and rendering stay unchanged.
+// Bounds are used only for verified closed, opaque axis-aligned box components.
+use crate::at::cold::{At, AtMut};
+use crate::conv::{Strict, ToU32};
+use crate::export::{self, Shaded};
+use crate::export::Take;
+use crate::math::*;
+use crate::mesh::{self, Mesh};
+
+#[derive(Clone, Copy)]
+struct BoxCheck {
+    lo: V3,
+    hi: V3,
+    points: usize,
+    corners: u8,
+    faces: u8,
+    valid: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct SolidBox {
+    lo: V3,
+    hi: V3,
+}
+
+pub fn opaque_static(m: &Mesh) -> bool {
+    m.mat.alpha >= rl(1.0) && m.mat.transmission <= rl(0.0)
+        && m.mat.sss <= rl(0.0) && m.mat.bind().is_none()
+        && m.mat.uv().is_empty() && m.mat.fur().is_none()
+        && m.mat.rest == 0 && m.mat.ti == [0; 6] && m.mat.shader.is_empty()
+        && !m.mat.thin && m.mat.gl == 0 && m.mat.cut <= rl(0.0)
+        && m.verts.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+}
+
+fn corner(b: &BoxCheck, p: V3, eps: Real) -> Option<usize> {
+    let mut code = 0usize;
+    for k in 0..3 {
+        if (p.axis(k) - b.lo.axis(k)).abs() <= eps {
+            continue;
+        }
+        if (p.axis(k) - b.hi.axis(k)).abs() > eps {
+            return None;
+        }
+        code |= 1usize << k;
+    }
+    Some(code)
+}
+
+/// Verify each connected 8-vertex / 6-quad component, all six distinct outward
+/// box planes, all eight distinct corners. A mesh AABB alone is not evidence.
+/// Rotated or boolean non-box components are ignored, never treated as solid.
+fn boxes_of(m: &Mesh, out: &mut Vec<SolidBox>, eps: Real) {
+    let nv = m.verts.len();
+    if nv < 8 || nv > u32::MAX as usize { return; }
+    let mut parent = iota32(nv.u32());
+    for f in &m.faces {
+        if let Some(first) = f.first() {
+            for v in f {
+                mesh::unite(&mut parent, *first as usize, *v as usize);
+            }
+        }
+    }
+    let mut bs = filled(nv, BoxCheck {
+        lo: V3::splat(rl(1e300)), hi: V3::splat(rl(-1e300)),
+        points: 0, corners: 0, faces: 0, valid: true,
+    });
+    for (i, p) in m.verts.iter().enumerate() {
+        let b = bs.at_mut(mesh::find(&mut parent, i));
+        b.lo = b.lo.min(*p);
+        b.hi = b.hi.max(*p);
+        b.points = b.points.up();
+    }
+    for b in bs.iter_mut() {
+        let d = b.hi.sub(b.lo);
+        b.valid = b.points == 8 && d.x > eps * 4.0 && d.y > eps * 4.0 && d.z > eps * 4.0;
+    }
+    for (i, p) in m.verts.iter().enumerate() {
+        let b = bs.at_mut(mesh::find(&mut parent, i));
+        if !b.valid { continue; }
+        match corner(b, *p, rl(0.0)) {
+            Some(c) => {
+                let bit = 1u8 << c;
+                if b.corners & bit != 0 { b.valid = false; }
+                b.corners |= bit;
+            }
+            None => b.valid = false,
+        }
+    }
+    for f in &m.faces {
+        let Some(first) = f.first() else { continue };
+        let b = bs.at_mut(mesh::find(&mut parent, *first as usize));
+        if !b.valid { continue; }
+        if f.len() != 4 { b.valid = false; continue; }
+        let mut ids = [0usize; 4];
+        for k in 0..4 {
+            match corner(b, *m.verts.at(*f.at(k) as usize), rl(0.0)) {
+                Some(c) => ids[k] = c,
+                None => b.valid = false,
+            }
+        }
+        if !b.valid { continue; }
+        let mut used = 0u8;
+        for k in 0..4 {
+            let bit = 1u8 << ids[k];
+            let diff = ids[k] ^ ids[(k + 1) % 4];
+            if used & bit != 0 || !(diff == 1 || diff == 2 || diff == 4) {
+                b.valid = false;
+            }
+            used |= bit;
+        }
+        if !b.valid { continue; }
+        let mut face = 6usize;
+        for axis in 0..3 {
+            let at = ids[0] & (1usize << axis);
+            if ids.iter().all(|x| *x & (1usize << axis) == at) {
+                let n = m.face_normal(f).axis(axis);
+                if (at == 0 && n < rl(-0.999999)) || (at != 0 && n > rl(0.999999)) {
+                    face = axis.times(2).plus((at != 0) as usize);
+                }
+            }
+        }
+        if face >= 6 || (b.faces & (1u8 << face)) != 0 {
+            b.valid = false;
+        } else {
+            b.faces |= 1u8 << face;
+        }
+    }
+    for b in &bs {
+        if b.valid && b.corners == 255 && b.faces == 63 {
+            out.put(SolidBox { lo: b.lo, hi: b.hi });
+        }
+    }
+}
+
+/// A moving scene is deliberately left alone. The source meshes are actual
+/// placed/world-space meshes, not glTF instance source meshes.
+pub fn collect(parts: &Vec<(&str, &Mesh)>, takes: &Vec<Take>, eps: Real) -> Vec<SolidBox> {
+    let mut boxes = Vec::new();
+    for (i, (_, m)) in parts.iter().enumerate() {
+        if opaque_static(m) && takes.get(i).map_or(true, |t| t.poses.is_empty() && t.path.is_empty()) {
+            boxes_of(m, &mut boxes, eps);
+        }
+    }
+    boxes
+}
+
+fn contained(b: SolidBox, p: V3) -> bool {
+    p.x >= b.lo.x && p.y >= b.lo.y && p.z >= b.lo.z
+        && p.x <= b.hi.x && p.y <= b.hi.y && p.z <= b.hi.z
+}
+
+/// Every triangle corner AND a small displacement toward its outward normal
+/// must be inside the same proven box. A box cannot cull its own surface.
+/// Same-facing exterior coincident surfaces are intentionally not culled.
+fn hidden(a: V3, b: V3, c: V3, boxes: &Vec<SolidBox>, eps: Real) -> bool {
+    let cross = tri_normal(a,b,c);
+    if cross.len2() <= eps * eps { return false; }
+    let d = cross.norm_in().mul(eps * 16.0);
+    let shifted = [a.add(d),b.add(d),c.add(d)];
+    for q in boxes {
+        if contained(*q,a) && contained(*q,b) && contained(*q,c)
+            && shifted.iter().all(|p| contained(*q,*p)) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn filter(sh: &Shaded, boxes: &Vec<SolidBox>, eps: Real) -> Box<Shaded> {
+    let mut out = Shaded::none();
+    out.pos = sh.pos.clone();
+    // No fan shortcut after deleting corners: normals are already computed.
+    for t in 0..sh.idx.len()/3 {
+        let i=t.times(3);
+        if hidden(sh.at(i),sh.at(i.plus(1)),sh.at(i.plus(2)),boxes,eps) { continue; }
+        for k in 0..3 {
+            out.idx.put(*sh.idx.at(i.plus(k)));
+            out.nrm.put(*sh.nrm.at(i.plus(k)));
+        }
+    }
+    out
+}
+
+fn snapped(p: V3, q: Real) -> V3 {
+    // Guard giant coordinates against overflowing the rounding operation.
+    let s = |x: Real| if x.abs() > rl(1e12) { x } else { (x / q).round() * q };
+    v3(s(p.x),s(p.y),s(p.z))
+}
+
+/// Quantized per-part vertex welding. Material and color cannot cross a
+/// primitive; UV/skeletal primitives take the original exporter path.
+/// Use the first actual position, not the grid coordinate, for storage.
+/// Roll back on degenerate or reversed triangles.
+pub fn weld_static(sh: &Shaded, q: Real) -> Box<Shaded> {
+    let mut snap = Shaded::none();
+    snap.pos = sh.pos.iter().map(|p| snapped(*p,q)).collect();
+    snap.nrm = sh.nrm.clone();
+    snap.idx = sh.idx.clone();
+    let mut src = Vec::new();
+    let mut out = export::weld(&snap,&mut src);
+    let mut seen = filled(out.pos.len(),false);
+    for (i,v) in out.idx.iter().enumerate() {
+        let d=*v as usize;
+        if !*seen.at(d) {
+            *seen.at_mut(d)=true;
+            *out.pos.at_mut(d)=sh.at(i);
+        }
+    }
+    let mut safe=true;
+    for t in 0..sh.idx.len()/3 {
+        let i=t.times(3);
+        let before=tri_normal(sh.at(i),sh.at(i.plus(1)),sh.at(i.plus(2)));
+        let after=tri_normal(out.at(i),out.at(i.plus(1)),out.at(i.plus(2)));
+        if before.len2()>rl(0.0) && (after.len2()<=rl(0.0) || before.dot(after)<=rl(0.0)) { safe=false; break; }
+    }
+    if safe { out } else { export::weld(sh,&mut src) }
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    // CCW viewed along +axis; negative normal uses reversed index order.
+    axis: usize,
+    plus: bool,
+    lo: V3,
+    hi: V3,
+    ids: [u32;4],
+}
+
+/// Return only fully flat, axis-aligned right triangles occupying half a
+/// rectangle. Nonflat normals at corners protect smooth shading/creases.
+fn half(sh: &Shaded, i: usize) -> Option<Rect> {
+    let a=sh.at(i);
+    let b=sh.at(i.plus(1));
+    let c=sh.at(i.plus(2));
+    let n=tri_normal(a,b,c);
+    let len=n.len();
+    if len <= rl(1e-18) { return None; }
+    let n=n.mul(1.0/len);
+    let lo=a.min(b).min(c);
+    let hi=a.max(b).max(c);
+    let mut axis=3;
+    for k in 0..3 {
+        if hi.axis(k)==lo.axis(k) && n.axis(k).abs()>rl(0.999999) { axis=k; }
+    }
+    if axis==3 { return None; }
+    let (u,v)=((axis+1)%3,(axis+2)%3);
+    let area=(hi.axis(u)-lo.axis(u))*(hi.axis(v)-lo.axis(v));
+    if area<=rl(0.0) || (len-area).abs()>area*1e-8 { return None; }
+    let mut ids=[u32::MAX;4];
+    for k in 0..3 {
+        let ix=*sh.idx.at(i.plus(k));
+        let p=*sh.pos.at(ix as usize);
+        if sh.nrm.at(ix as usize).dot(n)<rl(0.999999999) { return None; }
+        let xi=if p.axis(u)==lo.axis(u) { 0 } else if p.axis(u)==hi.axis(u) { 1 } else { return None; };
+        let yi=if p.axis(v)==lo.axis(v) { 0 } else if p.axis(v)==hi.axis(v) { 1 } else { return None; };
+        let k=if yi==0 { xi } else { 3usize.minus(xi) };
+        if ids[k]!=u32::MAX { return None; }
+        ids[k]=ix;
+    }
+    Some(Rect { axis,plus:n.axis(axis)>rl(0.0),lo,hi,ids })
+}
+
+fn pair(a: Rect,b: Rect) -> Option<Rect> {
+    if a.axis!=b.axis || a.plus!=b.plus || a.lo!=b.lo || a.hi!=b.hi { return None; }
+    // Complementary missing corners must be opposite; otherwise the
+    // halves overlap and leave a hole (two different diagonals).
+    let ai=a.ids.iter().position(|x| *x==u32::MAX)?;
+    let bi=b.ids.iter().position(|x| *x==u32::MAX)?;
+    if (ai+2)%4!=bi { return None; }
+    let mut r=a;
+    for k in 0..4 {
+        if r.ids[k]==u32::MAX { r.ids[k]=b.ids[k]; }
+        else if b.ids[k]!=u32::MAX && r.ids[k]!=b.ids[k] { return None; }
+    }
+    Some(r)
+}
+
+fn adjacent(a: Rect,b: Rect) -> Option<Rect> {
+    if a.axis!=b.axis || a.plus!=b.plus || a.lo.axis(a.axis)!=b.lo.axis(b.axis) { return None; }
+    let (u,v)=((a.axis+1)%3,(a.axis+2)%3);
+    let (a,b)=if a.lo.axis(u)>b.lo.axis(u) || a.lo.axis(v)>b.lo.axis(v) { (b,a) } else { (a,b) };
+    let ids=if a.hi.axis(u)==b.lo.axis(u) && a.lo.axis(v)==b.lo.axis(v) && a.hi.axis(v)==b.hi.axis(v) && a.ids[1]==b.ids[0] && a.ids[2]==b.ids[3] {
+        [a.ids[0],b.ids[1],b.ids[2],a.ids[3]]
+    } else if a.hi.axis(v)==b.lo.axis(v) && a.lo.axis(u)==b.lo.axis(u) && a.hi.axis(u)==b.hi.axis(u) && a.ids[3]==b.ids[0] && a.ids[2]==b.ids[1] {
+        [a.ids[0],a.ids[1],b.ids[2],b.ids[3]]
+    } else {
+        return None;
+    };
+    Some(Rect { axis:a.axis,plus:a.plus,lo:a.lo.min(b.lo),hi:a.hi.max(b.hi),ids })
+}
+
+/// Safe coplanar merge within one material/node: recognize existing exact
+/// rectangular pairs, then join full shared edges. No convex-hull/hole fill;
+/// unmatched triangles retain their original corner order.
+fn merge_rects(sh: &mut Shaded) {
+    let nt=sh.idx.len()/3;
+    // Quadratic local search bounded; larger meshes still get welding/culling/cache sorting.
+    if nt<4 || nt>4096 { return; }
+    let halves: Vec<Option<Rect>>=(0..nt).map(|t| half(sh,t.times(3))).collect();
+    let mut used=filled(nt,false);
+    let mut rs: Vec<Rect>=Vec::new();
+    for i in 0..nt {
+        if *used.at(i) { continue; }
+        let Some(a)=*halves.at(i) else { continue; };
+        for j in i.plus(1)..nt {
+            if *used.at(j) { continue; }
+            if let Some(r)=halves.at(j).and_then(|b| pair(a,b)) {
+                *used.at_mut(i)=true;
+                *used.at_mut(j)=true;
+                rs.put(r);
+                break;
+            }
+        }
+    }
+    let mut i=0usize;
+    let count=rs.len();
+    while i<rs.len() {
+        let mut j=i.plus(1);
+        while j<rs.len() {
+            if let Some(r)=adjacent(*rs.at(i),*rs.at(j)) {
+                *rs.at_mut(i)=r;
+                rs.swap_remove(j);
+                j=i.plus(1);
+            } else { j=j.up(); }
+        }
+        i=i.up();
+    }
+    if count==rs.len() { return; }
+    let mut idx=Vec::new();
+    for (i,v) in sh.idx.iter().enumerate() {
+        if !*used.at(i/3) { idx.put(*v); }
+    }
+    for r in &rs {
+        let [a,b,c,d]=r.ids;
+        let ts=if r.plus { [a,b,c,a,c,d] } else { [a,c,b,a,d,c] };
+        for v in ts { idx.put(v); }
+    }
+    renew(&mut sh.idx,idx);
+}
+
+fn touch(cache: &mut Vec<u32>, v: u32) -> bool {
+    let hit=cache.iter().position(|x| *x==v);
+    if let Some(at)=hit {
+        cut_out(cache,at);
+    }
+    cache.put(v);
+    if cache.len()>16 { cut_out(cache,0); }
+    hit.is_some()
+}
+
+fn misses(idx: &Vec<u32>) -> usize {
+    let mut cache=Vec::new();
+    let mut n=0usize;
+    for v in idx {
+        if !touch(&mut cache,*v) { n=n.up(); }
+    }
+    n
+}
+
+/// LRU-16 post-transform cache reorder. Candidates come from triangles
+/// incident to cached vertices; prefer cache hits, then low remaining
+/// valence for locality. Keep only a step with no ACMR regression.
+/// Compact and order vertices by first use for stable indexed export.
+fn cache_sort(sh: &mut Shaded) {
+    let nt=sh.idx.len()/3;
+    let nv=sh.pos.len();
+    let mut adj: Vec<Vec<usize>>=Vec::new();
+    for _ in 0..nv { adj.put(Vec::new()); }
+    for (i,v) in sh.idx.iter().enumerate() { adj.at_mut(*v as usize).put(i/3); }
+    let mut left: Vec<usize>=adj.iter().map(|v| v.len()).collect();
+    let mut cache: Vec<u32>=Vec::new();
+    let mut done=filled(nt,false);
+    let mut sorted=room(sh.idx.len());
+    let mut next=0usize;
+    for _ in 0..nt {
+        let mut best=usize::MAX;
+        let mut hits=0usize;
+        let mut valence=usize::MAX;
+        for v in &cache {
+            for t in adj.at(*v as usize) {
+                if *done.at(*t) { continue; }
+                let mut h=0usize;
+                let mut l=0usize;
+                for k in 0..3 {
+                    let ix=*sh.idx.at(t.times(3).plus(k));
+                    h=h.plus(cache.contains(&ix) as usize);
+                    l=l.plus(*left.at(ix as usize));
+                }
+                if h>hits || h==hits && (l<valence || l==valence && *t<best) {
+                    best=*t; hits=h; valence=l;
+                }
+            }
+        }
+        if best==usize::MAX {
+            while next<nt && *done.at(next) { next=next.up(); }
+            if next>=nt { break; }
+            best=next;
+        }
+        *done.at_mut(best)=true;
+        for k in 0..3 {
+            let v=*sh.idx.at(best.times(3).plus(k));
+            sorted.put(v);
+            touch(&mut cache,v);
+            let l=left.at_mut(v as usize);
+            *l=l.minus(1);
+        }
+    }
+    if sorted.len()==sh.idx.len() && misses(&sorted)<=misses(&sh.idx) {
+        renew(&mut sh.idx,sorted);
+    }
+    let mut map=filled32(nv,u32::MAX);
+    let mut pos=Vec::new();
+    let mut nrm=Vec::new();
+    for v in sh.idx.iter_mut() {
+        let old=*v as usize;
+        let d=map.at_mut(old);
+        if *d==u32::MAX {
+            *d=pos.len().u32();
+            pos.put(*sh.pos.at(old));
+            nrm.put(*sh.nrm.at(old));
+        }
+        *v=*d;
+    }
+    renew(&mut sh.pos,pos);
+    renew(&mut sh.nrm,nrm);
+}
+
+pub fn finish(sh: &mut Shaded) {
+    if sh.idx.is_empty() { return; }
+    merge_rects(sh);
+    cache_sort(sh);
+}

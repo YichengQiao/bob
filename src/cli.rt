@@ -22,6 +22,7 @@ struct Opts {
     scene: bool,
     /// All parts of a GLB in one mesh with one material.
     merge: bool,
+    optimize_static: bool,
     /// `--visibility`: report per-part visible pixels in the JSON output.
     visibility: bool,
     quiet: bool,
@@ -131,15 +132,20 @@ fn usage() -> String {
     // The two command lines that start the cli section.
     let cli = spec_text("cli");
     let n = find(&cli, "\n ", 0).unwrap_or(cli.len());
-    cat!(t!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language."), cli.as_str().span(4, n))
+    cat!(t!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language."), cli.as_str().span(4, n), "\nOptional: --scene --optimize-static (static GLB only; see docs/STATIC_GLB_OPTIMIZATION.md).")
 }
 
 fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
-    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
+    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, optimize_static: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
     let mut i = start;
     while i < args.len() {
         calm();
         let a = args[i].as_str();
+        if is(a, "--optimize-static") {
+            o.optimize_static = true;
+            i = i.up();
+            continue;
+        }
         let k = which(a, "--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge");
         // From --out on they have a value.
         let mut v = String::new();
@@ -432,6 +438,7 @@ fn eval_at(it: &mut Interp, src: &str, o: &Opts, f: Real, n: usize, fps: usize) 
     it.set = u32::from(!o.sets.is_empty());
     let mut prog = it.parsed(src, usize::MAX, &o.sets)?;
     it.run(&prog)?;
+    it.scene.optimize_static = o.optimize_static && o.scene && !o.merge;
     it.forget();
     let r = &mut it.scene.render;
     if o.frames > 0 {

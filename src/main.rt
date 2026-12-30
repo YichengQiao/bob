@@ -111,6 +111,7 @@ mod mend;
 mod merge;
 mod mesh;
 mod num;
+mod optimize_static;
 mod packed;
 mod read;
 mod ops;
