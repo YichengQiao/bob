@@ -6,8 +6,8 @@ one material under one parent into one mesh, in a new node with the name of the 
 of the parts stay where they were, with their names and without a mesh.
 
 Left as they are: parts that a clip moves, parts on a skeleton, blendshapes, and copies made with
-inst(), which share one mesh as it is. An engine culls a merged mesh as a whole, so merge what is
-seen together.
+inst(), which share one mesh as it is. GPU instance batches also keep their mesh. An engine culls
+a merged mesh as a whole, so merge what is seen together.
 
 Bob stores the normals and triangles of equal parts once for all of them. A merged mesh needs its own
 for each part, so a file with many copies can grow.
@@ -24,6 +24,11 @@ from glb_shapes import append, items, numbers, vectors
 from glb_uv import node_matrix, placed, read_glb, write_glb
 
 
+def instance_attributes(node):
+    """Accessor indices for all copies drawn by one mesh node, including custom attributes."""
+    return node.get('extensions', {}).get('EXT_mesh_gpu_instancing', {}).get('attributes', {})
+
+
 def alone(doc):
     """The nodes whose mesh can go into another one: {node: its primitive}."""
     nodes = doc.get('nodes', [])
@@ -36,6 +41,8 @@ def alone(doc):
     out = {}
     for i, node in enumerate(nodes):
         if 'mesh' not in node or roots[i] > 1 or i in fixed or node.keys() & {'skin', 'children', 'weights'} or uses[node['mesh']] > 1:
+            continue
+        if instance_attributes(node):
             continue
         mesh, m = doc['meshes'][node['mesh']], node_matrix(node)
         prim = mesh['primitives'][0]
@@ -92,6 +99,9 @@ def tidy(doc, binary):
     uses = [(p, 'indices') for p in prims if 'indices' in p] + [(a, k) for p in prims for a in (p['attributes'], *p.get('targets', [])) for k in a]
     uses += [(s, k) for a in doc.get('animations', []) for s in a['samplers'] for k in ('input', 'output')]
     uses += [(s, 'inverseBindMatrices') for s in doc.get('skins', []) if 'inverseBindMatrices' in s]
+    for node in doc['nodes']:
+        attrs = instance_attributes(node)
+        uses.extend((attrs, key) for key in attrs)
     doc['accessors'] = keep(doc['accessors'], uses)
     views = [(o, 'bufferView') for o in doc['accessors'] + doc.get('images', []) if 'bufferView' in o]
     views += [(a['sparse'][k], 'bufferView') for a in doc['accessors'] if 'sparse' in a for k in ('indices', 'values')]

@@ -10,7 +10,8 @@ resized: the atlas gets as large as it has to, up to --most.
 Left as they are, and named with the reason: parts that a clip moves or on a skeleton, blendshapes,
 glass and others one can see through, sheen, vertex colours, pictures that repeat (UVs past 0..1) or
 that are boxed on (unwrap() gives a part UVs for its picture), and pictures the atlas has no room for.
-Only parts exclusive to the default scene (or the first if unspecified) are joined.
+GPU instance batches keep their meshes. Only parts exclusive to the default scene (or the first
+if unspecified) are joined.
 Patterns such as wood or marble are one colour, as in any GLB. The nodes of the joined parts stay,
 with their names and without a mesh. For plain colours alone `bob eval --merge` needs no script.
 
@@ -24,7 +25,7 @@ import sys
 
 from PIL import Image
 
-from glb_merge import keep, tidy
+from glb_merge import instance_attributes, keep, tidy
 from glb_shapes import append, numbers, vectors
 from glb_uv import placed, places, read_glb, write_glb
 
@@ -58,6 +59,8 @@ def look(m):
 def why_not(doc, binary, node, moving):
     """Why the mesh of a node can't go into another one, or ''."""
     mesh = doc['meshes'][node['mesh']]
+    if instance_attributes(node):
+        return 'GPU instances'
     if 'skin' in node:
         return 'skeleton'
     if moving:

@@ -95,6 +95,37 @@ class Merge(unittest.TestCase):
         self.assertEqual(doc['meshes'][doc['nodes'][0]['mesh']]['name'], 'shared')
         self.assertEqual(sum('mesh' in doc['nodes'][i] for i in doc['scenes'][0]['nodes']), 2)
 
+    def check_gpu_instances(self, join):
+        from glb_shapes import vectors
+        from test_glb_shapes import glb, sheet, flat
+
+        doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b', 'batch')])
+        indices = [mesh['primitives'][0]['attributes'].pop('COLOR_0') for mesh in doc['meshes']]
+        places = [(i, 2, 3) for i in range(4)]
+        attrs = {'TRANSLATION': vectors(doc, binary, places), '_COLOR_0': indices[-1]}
+        colours = numbers(doc, binary, attrs['_COLOR_0'])
+        doc['nodes'][2]['extensions'] = {'EXT_mesh_gpu_instancing': {'attributes': attrs}}
+        doc['buffers'][0]['byteLength'] = len(binary)
+        binary = join(doc, binary)
+        self.assertEqual(['mesh' in n for n in doc['nodes']], [False, False, True, True])
+        node = doc['nodes'][2]
+        self.assertEqual(doc['meshes'][node['mesh']]['name'], 'batch')
+        attrs = node['extensions']['EXT_mesh_gpu_instancing']['attributes']
+        self.assertEqual(numbers(doc, binary, attrs['TRANSLATION']), places)
+        self.assertEqual(numbers(doc, binary, attrs['_COLOR_0']), colours)
+
+    def test_gpu_instances_survive_merging_other_parts(self):
+        self.check_gpu_instances(glb_merge.merge)
+
+    def test_gpu_instances_survive_an_atlas_of_other_parts(self):
+        try:
+            import glb_atlas
+        except ModuleNotFoundError as e:
+            if e.name != 'PIL':
+                raise
+            self.skipTest('needs Pillow')
+        self.check_gpu_instances(lambda doc, binary: glb_atlas.join(doc, binary)[0])
+
     def run_on(self, text):
         with tempfile.TemporaryDirectory() as d:
             a, b = os.path.join(d, 'a.glb'), os.path.join(d, 'b.glb')
