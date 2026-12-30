@@ -166,6 +166,16 @@ class Merge(unittest.TestCase):
         a, b = Look(self.dir / 'a.glb'), Look(self.dir / 'b.glb')
         self.assertEqual(a.triangles.keys(), b.triangles.keys())
 
+    def test_flat_colours_need_no_lookup_tables(self):
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN)
+        src, dst = self.dir / 'a.glb', self.dir / 'b.glb'
+        doc, binary = read_glb(src)
+        with patch.object(Image.Image, 'point', side_effect=AssertionError('unexpected lookup table')):
+            binary, count, _, apart = glb_atlas.join(doc, binary)
+        self.assertEqual((count, apart), (6, []))
+        write_glb(dst, doc, binary)
+        self.same_look(src, dst)
+
     def test_solid_tile_fills_the_padding_without_pasting_each_pixel(self):
         colour = (173, 62, 95)
         im = Image.new('RGB', (1, 1), colour)

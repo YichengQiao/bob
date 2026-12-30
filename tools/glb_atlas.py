@@ -200,8 +200,17 @@ def join(doc, binary, pad=8, most=8192):
         sheet = Image.new('RGB', (wide, high), none if kind == 'normal' else 0)
         for t, one in enumerate(tiles):
             _, index, by = one[i]
-            im = Image.new('RGB', (1, 1), none) if index is None else picture(index)
-            if kind == 'finish' and index is not None and not coated(doc, index):
+            if index is None:
+                # Fill the whole tile, padding included. The normal sheet already has its flat colour.
+                if kind != 'normal':
+                    rgb = by if kind == 'finish' else [srgb(v / top[kind]) for v in by]
+                    colour = tuple(min(255, max(0, int(v * 255 + 0.5))) for v in rgb)
+                    x, y = spots[t]
+                    w, h = sizes[t]
+                    sheet.paste(colour, (x, y, x + w + 2 * pad, y + h + 2 * pad))
+                continue
+            im = picture(index)
+            if kind == 'finish' and not coated(doc, index):
                 im = Image.merge('RGB', (Image.new('L', im.size, 255), *im.split()[1:]))
             table = []
             for c in range(3):
@@ -209,7 +218,7 @@ def join(doc, binary, pad=8, most=8192):
                 if kind == 'finish':
                     values = [v / 255 * f for v in range(256)]
                 elif kind == 'normal':
-                    values = [(v / 255 - 0.5) * f + 0.5 for v in range(256)] if index is not None else [v / 255 for v in range(256)]
+                    values = [(v / 255 - 0.5) * f + 0.5 for v in range(256)]
                 else:
                     values = [srgb(linear(v / 255) * f) for v in range(256)]
                 table += [min(255, max(0, int(v * 255 + 0.5))) for v in values]
