@@ -701,7 +701,7 @@ impl Grid {
 
 /// Whether the edge from u to v passes through triangle t, by more than eps on both sides.
 #[inline(never)]
-fn pierces(u: V3, v: V3, t: &(V3, V3, V3), eps: Real) -> bool {
+fn pierces(u: V3, v: V3, t: &(V3, V3, V3), eps: Real, inset: Real) -> bool {
     let (p, q, r) = (*t);
     let n = tri_normal(p, q, r);
     let l = n.len();
@@ -712,7 +712,7 @@ fn pierces(u: V3, v: V3, t: &(V3, V3, V3), eps: Real) -> bool {
     }
     let x = u.lerp(v, d / (d - f));
     // Which side of an edge x is on, in units of length.
-    let on = |a: V3, b: V3| tri_normal(a, b, x).dot(n) > -eps * b.sub(a).len();
+    let on = |a: V3, b: V3| tri_normal(a, b, x).dot(n) > inset * b.sub(a).len();
     // Nothing crosses a triangle without an area.
     l > eps * (q.sub(p).len() + r.sub(p).len()) && on(p, q) && on(q, r) && on(r, p)
 }
@@ -733,7 +733,12 @@ pub fn parts(a: &(V3, V3, V3), p: V3, n: V3, eps: Real) -> bool {
 /// Whether an edge of triangle a passes through triangle b.
 #[inline(never)]
 pub fn enters(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real) -> bool {
-    pierces(a.0, a.1, b, eps) || pierces(a.1, a.2, b, eps) || pierces(a.2, a.0, b, eps)
+    enters_at(a, b, eps, -eps)
+}
+
+/// Require the hit to be at least inset inside each edge of b. A negative inset allows contact.
+pub fn enters_at(a: &(V3, V3, V3), b: &(V3, V3, V3), eps: Real, inset: Real) -> bool {
+    pierces(a.0, a.1, b, eps, inset) || pierces(a.1, a.2, b, eps, inset) || pierces(a.2, a.0, b, eps, inset)
 }
 
 /// The triangles that pass through one another.

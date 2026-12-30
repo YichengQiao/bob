@@ -4,7 +4,7 @@
 use crate::at;
 use crate::at::cold::{At, AtMut};
 use crate::conv::{Strict, ToF64, ToU32};
-use crate::csg::{boxes_overlap, drop_unused, enters, parts, tri_box, unit_normal};
+use crate::csg::{boxes_overlap, drop_unused, enters, enters_at, parts, tri_box, unit_normal};
 use crate::math::*;
 use crate::mesh::*;
 use crate::real::{rl, Real};
@@ -72,6 +72,8 @@ struct Work {
     lim: Real,
     keep: bool,
     far: bool,
+    /// An edge was blocked by two triangles that already crossed before the move.
+    crossed: bool,
 }
 
 /// Makes the box hold p.
@@ -264,9 +266,15 @@ impl Work {
         for j in &s.near {
             let r = self.at(*j, u, v, p);
             let (l, h) = tri_box(r.0, r.1, r.2);
-            for (t, (a, b), m) in &s.to {
+            for (i, (t, (a, b), m)) in s.fan.iter().zip(s.to.iter()) {
                 // Two that cross have corners on both sides of each other's plane.
-                if boxes_overlap(l, h, *a, *b, rl(0.0)) && parts(&r, t.0, *m, eps) && parts(t, r.0, unit_normal(&r), eps) && (enters(&r, t, eps) || enters(t, &r, eps)) { return false; }
+                if boxes_overlap(l, h, *a, *b, rl(0.0)) && parts(&r, t.0, *m, eps) && parts(t, r.0, unit_normal(&r), eps) && (enters(&r, t, eps) || enters(t, &r, eps)) {
+                    // Contact can block a move. Only a hit inside the old face means the part already crosses itself.
+                    let x = self.at(*i, NONE, NONE, p);
+                    let y = self.at(*j, NONE, NONE, p);
+                    self.crossed = enters_at(&x, &y, eps, eps) || enters_at(&y, &x, eps, eps);
+                    return false;
+                }
             }
         }
         true
@@ -425,6 +433,7 @@ impl Work {
                 let e = *s.es.at(*i);
                 let c = *s.ks.at(*i);
                 left = left.minus(self.collapse((e >> 32) as u32, (e & 0xffff_ffff) as u32, c, &mut s));
+                if self.crossed { return true; }
                 n = n.up();
             }
             free!(order);
@@ -452,9 +461,12 @@ pub fn decimate(m: &mut Mesh, ratio: Real, faces: Real, from: &mut Vec<u32>) -> 
     let goal = if faces.is_nan() { (fmax(ratio, rl(0.05)) * ts.len().f64()).round() } else { faces };
     let goal = fmax(goal, rl(4.0)).to_usize();
     let qs = blank(ps.len());
-    let mut g = Box::new(Work { from: iota32(ps.len().u32()), ps, qs, fans: Vec::new(), seen: filled32(ts.len(), 0), ts, boxes: Vec::new(), turn: 0, cells: Vec::new(), n: 1, lo, ext: hi.sub(lo).max(V3::splat(rl(1e-9))), per: lo, last: size, size, lim: size * size * if keep { 1e-5 } else { 1e-4 }, keep, far: false });
+    let mut g = Box::new(Work { from: iota32(ps.len().u32()), ps, qs, fans: Vec::new(), seen: filled32(ts.len(), 0), ts, boxes: Vec::new(), turn: 0, cells: Vec::new(), n: 1, lo, ext: hi.sub(lo).max(V3::splat(rl(1e-9))), per: lo, last: size, size, lim: size * size * if keep { 1e-5 } else { 1e-4 }, keep, far: false, crossed: false });
     let n = g.ts.len();
     let mut stuck = n > goal && g.run(goal);
+    if g.crossed {
+        return Err(m!("decimate: faces already cross; simplify the parts before join").fail());
+    }
     let mut lost = false;
     if g.ts.len() < n {
         let old = m.dup();

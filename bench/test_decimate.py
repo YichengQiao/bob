@@ -125,6 +125,18 @@ class Decimate(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(message, d["error"])
 
+    def test_crossing_shells_block_a_collapse(self):
+        shape = "join(box(2), box(2, at=(1,0.5,0.2)))"
+        r, d = self.run_bob(f"p = {shape} | decimate(0.5)\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("simplify the parts before join", d["error"])
+        self.assertEqual(self.part(shape + " | decimate(1)")["components"], 2)
+
+    def test_touching_shells_are_not_crossing(self):
+        shape = "join(box(2), box(2, at=(2,0.5,0.2)))"
+        for turn in ("", " | rot(12,23,34)"):
+            self.assertEqual(self.part(shape + turn + " | decimate(0.5)")["components"], 2)
+
     def test_unreachable_target(self):
         # Two shells of four faces at least.
         r, d = self.run_bob("p = join(sphere(1), sphere(1, at=(3,0,0))) | decimate(faces=4)\n")
