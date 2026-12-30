@@ -75,7 +75,12 @@ def join(doc, binary, nodes, prims):
     out = {'POSITION': write_vectors(doc, binary, pos, bounds=True), 'NORMAL': write_vectors(doc, binary, nrm)}
     for name, raw in others.items():
         like = accessors[prims[0]['attributes'][name]]
-        accessors.append({'bufferView': append(doc, binary, b''.join(raw)), 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
+        # Vertex attributes start on four-byte boundaries, even RGB byte colours.
+        padding = b'\0' * (-len(raw[0]) % 4)
+        view = append(doc, binary, padding.join(raw) + padding)
+        if padding:
+            doc['bufferViews'][view]['byteStride'] = len(raw[0]) + len(padding)
+        accessors.append({'bufferView': view, 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})
         out[name] = len(accessors) - 1
     accessors.append({'bufferView': append(doc, binary, order, 34963),
                       'componentType': kind, 'count': len(order) // struct.calcsize('<' + letter), 'type': 'SCALAR'})

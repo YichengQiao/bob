@@ -62,6 +62,26 @@ class Merge(unittest.TestCase):
             index = mesh['primitives'][0]['attributes']['_DATA']
             self.assertEqual(doc['accessors'][index].get('normalized', False), normalized)
 
+    def test_rgb_bytes_stay_on_four_byte_boundaries(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b')])
+        expected = []
+        for mesh in doc['meshes']:
+            # Use the fourth byte of each colour as padding instead of alpha.
+            index = mesh['primitives'][0]['attributes']['COLOR_0']
+            acc = doc['accessors'][index]
+            acc['type'] = 'VEC3'
+            doc['bufferViews'][acc['bufferView']]['byteStride'] = 4
+            expected.extend(numbers(doc, binary, index))
+        binary = glb_merge.merge(doc, binary)
+        self.assertEqual(len(doc['meshes']), 1)
+        index = doc['meshes'][0]['primitives'][0]['attributes']['COLOR_0']
+        acc = doc['accessors'][index]
+        self.assertEqual(doc['bufferViews'][acc['bufferView']].get('byteStride', 3), 4)
+        self.assertTrue(acc['normalized'])
+        self.assertEqual(numbers(doc, binary, index), expected)
+
     def test_sparse_accessors_survive_other_merges(self):
         from test_glb_shapes import glb, sheet, flat
 
