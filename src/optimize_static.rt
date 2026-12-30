@@ -199,8 +199,8 @@ pub fn weld_static(sh: &Shaded, q: Real) -> Box<Shaded> {
     let mut src = Vec::new();
     let mut out = export::weld(&snap,&mut src);
     let mut seen = filled(out.pos.len(),false);
-    for (i,v) in out.idx.iter().enumerate() {
-        let d=*v as usize;
+    for i in 0..out.idx.len() {
+        let d = *out.idx.at(i) as usize;
         if !*seen.at(d) {
             *seen.at_mut(d)=true;
             *out.pos.at_mut(d)=sh.at(i);
