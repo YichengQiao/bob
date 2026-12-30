@@ -272,7 +272,9 @@ impl Work {
                     // Contact can block a move. Only a hit inside the old face means the part already crosses itself.
                     let x = self.at(*i, NONE, NONE, p);
                     let y = self.at(*j, NONE, NONE, p);
-                    self.crossed = enters_at(&x, &y, eps, eps) || enters_at(&y, &x, eps, eps);
+                    // A small part far from the origin can have roundoff larger than eps at a contact.
+                    let tol = fmax(eps, self.lo.max(self.lo.neg()).max_comp() * 2e-15);
+                    self.crossed = enters_at(&x, &y, tol, tol) || enters_at(&y, &x, tol, tol);
                     return false;
                 }
             }

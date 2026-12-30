@@ -137,6 +137,14 @@ class Decimate(unittest.TestCase):
         for turn in ("", " | rot(12,23,34)"):
             self.assertEqual(self.part(shape + turn + " | decimate(0.5)")["components"], 2)
 
+    def test_tiny_shells_far_from_the_origin(self):
+        # At this offset, rounding the transformed corners can exceed size * 1e-9.
+        shape = "join(box(2), box(2, at=(%s,0.5,0.2))) | rot(11,19,7) | scale(0.001) | move(1e6,-1e6,1e6)"
+        self.assertEqual(self.part((shape % "2") + " | decimate(0.5)")["components"], 2)
+        r, d = self.run_bob("p = " + (shape % "1.999") + " | decimate(0.5)\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("faces already cross", d["error"])
+
     def test_unreachable_target(self):
         # Two shells of four faces at least.
         r, d = self.run_bob("p = join(sphere(1), sphere(1, at=(3,0,0))) | decimate(faces=4)\n")
