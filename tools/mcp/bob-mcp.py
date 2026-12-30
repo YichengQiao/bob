@@ -452,21 +452,30 @@ def png_shrink(w, h, ch, rows, k):
     def divide(sums, by, half):
         return bytes(map(floordiv, map(add, sums, half), by))
 
-    pairs = ch == 4 and kx == ky == 2 and w % 2 == 0
-    if pairs:
+    fast = ch in (3, 4) and kx == ky and kx in (2, 4, 8, 16) and w % kx == 0
+    if fast:
         opaque_row = b"\xff" * w
-        lo, bias = (int.from_bytes(b * ow, "little") for b in (b"\xff\0", b"\x02\0"))
-        pair_row = bytearray(opaque_row * 2)
+        opaque = bytearray(b"\xff" * (ow * ch))
+        # Pairs of adjacent bytes become 16-bit sums. Even a 16x16 white box plus rounding fits.
+        lo = int.from_bytes(b"\xff\0" * (w // 2), "little")
+        folds = [(8 * n, int.from_bytes((b"\xff\xff" + bytes(2 * n - 2)) * (w // (2 * n)), "little"))
+                 for n in (2, 4, 8) if n < kx]
+        bias = int.from_bytes((kx * ky // 2).to_bytes(kx, "little") * ow, "little")
+        shift = (kx * ky).bit_length() - 1
     out = []
     for oy in range(oh):
         band = rows[oy * ky : h if oy == oh - 1 else (oy + 1) * ky]
-        if pairs and len(band) == 2 and all(r[3::4] == opaque_row for r in band):
-            # One 16-bit sum per box, rounded to the nearest byte.
+        if fast and len(band) == ky and (ch == 3 or all(r[3::4] == opaque_row for r in band)):
             for c in range(3):
-                a, b = (int.from_bytes(r[c::4], "little") for r in band)
-                s = (a & lo) + (a >> 8 & lo) + (b & lo) + (b >> 8 & lo)
-                pair_row[c::4] = ((s + bias) >> 2).to_bytes(w, "little")[::2]
-            out.append(bytes(pair_row))
+                total = bias
+                for r in band:
+                    v = int.from_bytes(r[c::ch], "little")
+                    total += (v & lo) + (v >> 8 & lo)
+                # Fold neighbouring pairs into groups of four, eight or sixteen, then round once.
+                for bits, mask in folds:
+                    total = (total & mask) + (total >> bits & mask)
+                opaque[c::ch] = (total >> shift).to_bytes(w, "little")[::kx]
+            out.append(bytes(opaque))
             continue
         by = [kx * len(band)] * (ow - 1) + [(w - last_x) * len(band)]
         half = [n >> 1 for n in by]

@@ -627,6 +627,25 @@ def test_preview_edges():
     check_boxes(opaque, 2)
 
 
+def test_opaque_boxes():
+    m = load_server()
+    for k in (2, 4, 8, 16):
+        for ch in (3, 4):
+            # A white box beside black checks for carry. Half a red unit rounds up.
+            white, black = bytes([255] * ch), bytes([0, 0, 0, 255][:ch])
+            red = bytes([1, 0, 0, 255][:ch])
+            row = white * k + black * k
+            rows = [row + black * k] * (k // 2) + [row + red * k] * (k // 2)
+            want = white + black + red
+            check(m.png_shrink(3 * k, k, ch, rows, k) == (3, 1, [want]),
+                  "png: opaque %dx%d boxes, %d channels" % (k, k, ch))
+            if ch == 4:
+                # A transparent band between two fast ones must not change the next band's alpha.
+                data = rows + [bytes(len(rows[0]))] * k + rows
+                check(m.png_shrink(3 * k, 3 * k, 4, data, k) == (3, 3, [want, bytes(12), want]),
+                      "png: opaque bands around transparent pixels by %d" % k)
+
+
 def test_batch_output_case(d):
     # A Linux working directory can export to a case-insensitive Windows drive.
     m = load_server()
@@ -891,6 +910,7 @@ def main():
         test_thin_png_shrink(d)
         test_png_filters()
         test_preview_edges()
+        test_opaque_boxes()
         test_small_preview()
         test_set_values()
         test_fold_copies()
