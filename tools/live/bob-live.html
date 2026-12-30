@@ -783,8 +783,15 @@ addEventListener('gesturestart', e => e.preventDefault()); // Safari's page zoom
 function focusPart(n) { if (picked !== n) select(n); fit(n.lo, n.hi); moved = true; }
 
 // ---- page
+const scriptUnits = new Map([[1e-6, 'um'], [.001, 'mm'], [.01, 'cm'], [.0254, 'in'], [.3048, 'ft']]);
 const unit = m => { // Bob's own units, or metres shown in whatever reads best
-  const u = scene.hints.unit; if (u && u !== 'm') return [m, u];
+  // Use the exported scale even when units() took a variable or changed during evaluation.
+  const g = scene.g, roots = g.scenes?.[g.scene ?? 0]?.nodes;
+  const root = roots?.length === 1 && g.nodes?.[roots[0]];
+  if (root && root.name === 'units' && root.mesh === undefined) {
+    const scale = root.scale?.[0], u = scriptUnits.get(scale);
+    if (u) return [m / scale, u];
+  }
   return scene.rad < .05 ? [m * 1000, 'mm'] : scene.rad < .5 ? [m * 100, 'cm'] : [m, 'm'];
 };
 const short = x => String(+x.toPrecision(3)), big = n => n.toLocaleString('en');

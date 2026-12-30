@@ -96,6 +96,16 @@ const [url, script, skin, shots] = process.argv.slice(2);
   await renderView('#fine', 901, 600);
   await page.unroute('**/render'); await page.click('#xshot');
   await page.setViewportSize({width: 800, height: 560});
+  // World bounds and grid spacing are in metres. Show both in the model's units.
+  for (const [line, size, grid] of [['units("mm")', '80 x 40 x 30 mm', '10 mm'], ['u = "in"\nunits(u)', '80 x 40 x 30 in', '3.94 in']]) {
+    const v = await page.evaluate(() => bobLive.rev);
+    fs.writeFileSync(script, line + '\nblock = box(80,40,30)\n');
+    await rev(v + 1);
+    assert.equal(await text('info'), size + ', 6 faces, grid ' + grid);
+    await page.evaluate(() => select(scene.parts[0]));
+    assert((await text('info')).startsWith('block, ' + size + ', '));
+    await page.evaluate(() => select(null));
+  }
   // Skins, node animation and instancing.
   const b64 = fs.readFileSync(skin).toString('base64');
   await page.evaluate(b => { state.hints = {}; moved = false; show(Uint8Array.from(atob(b), c => c.charCodeAt(0)).buffer, 999); play(false); }, b64);
