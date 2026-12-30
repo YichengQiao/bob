@@ -21,7 +21,7 @@ import struct
 import sys
 
 from glb_shapes import append, items, numbers, vectors
-from glb_uv import node_matrix, placed, read_glb, write_glb
+from glb_uv import FLOAT, IDENTITY, node_matrix, placed, read_glb, write_glb
 
 
 def alone(doc):
@@ -53,19 +53,42 @@ def alone(doc):
     return out
 
 
+def tangents(doc, binary, nodes, prims):
+    """Transform tangent directions by the linear part, without the translation or normal matrix."""
+    raw = bytearray()
+    for i, prim in zip(nodes, prims):
+        m = node_matrix(doc['nodes'][i])
+        for x, y, z, w in numbers(doc, binary, prim['attributes']['TANGENT']):
+            a = m[0] * x + m[4] * y + m[8] * z
+            b = m[1] * x + m[5] * y + m[9] * z
+            c = m[2] * x + m[6] * y + m[10] * z
+            d = math.hypot(a, b, c) or 1
+            # alone() admits only positive determinants, so handedness stays the same.
+            raw.extend(struct.pack('<4f', a / d, b / d, c / d, w))
+    doc['accessors'].append({'bufferView': append(doc, binary, raw), 'componentType': FLOAT,
+                             'count': len(raw) // 16, 'type': 'VEC4'})
+    return len(doc['accessors']) - 1
+
+
 def join(doc, binary, nodes, prims):
     """One primitive of those of several nodes, in the space of their parent."""
     pos, nrm, order, others = [], [], [], {}
+    transform = {'POSITION', 'NORMAL'}
+    # Translation alone leaves packed tangents intact.
+    if 'TANGENT' in prims[0]['attributes'] and any(node_matrix(doc['nodes'][i])[:12] != IDENTITY[:12] for i in nodes):
+        transform.add('TANGENT')
     for i, prim in zip(nodes, prims):
         order += [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
         p, n = placed(node_matrix(doc['nodes'][i]), *(numbers(doc, binary, prim['attributes'][a]) for a in ('POSITION', 'NORMAL')))
         pos += p
         nrm += [(x / d, y / d, z / d) for x, y, z in n for d in (math.hypot(x, y, z) or 1,)]
         for name, index in prim['attributes'].items():
-            if name not in ('POSITION', 'NORMAL'):
+            if name not in transform:
                 others.setdefault(name, []).extend(items(doc, binary, index))
     out = {'POSITION': vectors(doc, binary, pos, bounds=True), 'NORMAL': vectors(doc, binary, nrm)}
     accessors = doc['accessors']
+    if 'TANGENT' in transform:
+        out['TANGENT'] = tangents(doc, binary, nodes, prims)
     for name, raw in others.items():
         like = accessors[prims[0]['attributes'][name]]
         accessors.append({'bufferView': append(doc, binary, b''.join(raw)), 'count': len(raw)} | {k: like[k] for k in ('componentType', 'type', 'normalized') if k in like})

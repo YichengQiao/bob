@@ -1,6 +1,7 @@
 """Run with python3 tools/test_glb_merge.py. Needs Bob (BOB, else bazel-bin/bob) and the stdlib."""
 from collections import Counter
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -163,6 +164,44 @@ render(frames=8, fps=8)
         for clip in doc['animations']:
             for channel in clip['channels']:
                 self.assertEqual(doc['nodes'][channel['target']['node']]['name'], 'c')
+
+    def test_tangents_follow_the_surface(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        for kind, form, pair, unit in ((5126, 'f', 2**-0.5, 1), (5120, 'b', 90, 127), (5122, 'h', 23170, 32767)):
+            with self.subTest(kind=kind):
+                doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b')])
+                # Rotate about Y after scaling X and Y differently. Translation must not affect directions.
+                doc['nodes'][1]['matrix'] = [0, 0, -3, 0, 0, 4, 0, 0, 1, 0, 0, 0, 7, 8, 9, 1]
+                for mesh, sign in zip(doc['meshes'], (1, -1)):
+                    raw = struct.pack('<4' + form, pair, pair, 0, sign * unit) * 4
+                    mesh['primitives'][0]['attributes']['TANGENT'] = len(doc['accessors'])
+                    doc['accessors'].append(dict(bufferView=append(doc, binary, raw), componentType=kind,
+                                                 normalized=kind != 5126, type='VEC4', count=4))
+                binary = glb_merge.merge(doc, binary)
+                self.assertEqual(len(doc['meshes']), 1)
+                attrs = doc['meshes'][0]['primitives'][0]['attributes']
+                got = numbers(doc, binary, attrs['TANGENT'])
+                self.assertEqual(len(got), 8)
+                for tangent in got[4:]:
+                    for x, want in zip(tangent, (0, 0.8, -0.6, -1)):
+                        self.assertAlmostEqual(x, want)
+                self.assertEqual([t[3] for t in got[:4]], [1] * 4)
+
+    def test_translation_keeps_byte_tangents_packed(self):
+        from test_glb_shapes import glb, sheet, flat
+
+        doc, binary = glb([(name, sheet(flat, 1)[0]) for name in ('a', 'b')])
+        doc['nodes'][1]['translation'] = [7, 8, 9]
+        raw = struct.pack('<4b', 127, 0, 0, -128) * 4
+        for mesh in doc['meshes']:
+            mesh['primitives'][0]['attributes']['TANGENT'] = len(doc['accessors'])
+            doc['accessors'].append(dict(bufferView=append(doc, binary, raw), componentType=5120,
+                                         normalized=True, type='VEC4', count=4))
+        binary = glb_merge.merge(doc, binary)
+        index = doc['meshes'][0]['primitives'][0]['attributes']['TANGENT']
+        self.assertEqual(doc['accessors'][index]['componentType'], 5120)
+        self.assertEqual(numbers(doc, binary, index), [(1, 0, 0, -1)] * 8)
 
     def test_nothing_to_merge(self):
         _, before, after = self.run_on('a = box(1) | mat("steel")\nb = box(1, at=(2,0,0)) | mat("gold")\n')
