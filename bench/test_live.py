@@ -62,7 +62,7 @@ def glb(doc, chunks):
 
 def skinned_glb():
     """A 2 m post with two joints that bends 90 degrees at half height in 1 s, a box that slides
-    2 m in x in 2 s (cubic, then a step), and a row of three instanced boxes."""
+    2 m in x in 2 s (cubic, then a step), and a row of three instanced boxes and two with only rotations."""
     f = lambda *v: struct.pack("<%df" % len(v), *v)
     ring = [(0.2 * math.cos(a * math.pi / 4), 0.2 * math.sin(a * math.pi / 4)) for a in range(8)]
     pos, nor, joints, weights, idx = [], [], [], [], []
@@ -104,10 +104,12 @@ def skinned_glb():
     TI = add(f(-1, 0, 2, 0, 0, 2, 1, 0, 2), 5126, "VEC3", 3)
     return glb({
         "extensionsUsed": ["EXT_mesh_gpu_instancing"],
-        "scene": 0, "scenes": [{"nodes": [0, 1, 3, 4]}],
+        "scene": 0, "scenes": [{"nodes": [0, 1, 3, 4, 5]}],
         "nodes": [{"name": "post", "mesh": 0, "skin": 0}, {"name": "root", "children": [2]}, {"name": "bend", "translation": [0, 1, 0]},
                   {"name": "slider", "mesh": 1, "translation": [-1, 0, 0]},
-                  {"name": "row", "mesh": 1, "extensions": {"EXT_mesh_gpu_instancing": {"attributes": {"TRANSLATION": TI}}}}],
+                  {"name": "row", "mesh": 1, "extensions": {"EXT_mesh_gpu_instancing": {"attributes": {"TRANSLATION": TI}}}},
+                  {"name": "pair", "mesh": 1, "translation": [1, 1, 0],
+                   "extensions": {"EXT_mesh_gpu_instancing": {"attributes": {"ROTATION": R}}}}],
         "skins": [{"joints": [1, 2], "inverseBindMatrices": IB}],
         "meshes": [{"primitives": [{"attributes": {"POSITION": P, "NORMAL": N, "JOINTS_0": J, "WEIGHTS_0": W}, "indices": I, "material": 0}]},
                    {"primitives": [{"attributes": {"POSITION": CP}, "indices": CI, "material": 1}]}],
