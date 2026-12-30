@@ -103,6 +103,11 @@ class DefaultLook(unittest.TestCase):
         self.assertEqual(colour('"red", color=(0,0,1)'), [0, 0, 1])
         # Words, not letters: a "coloured" thing has no red.
         self.assertEqual(colour('"coloured"'), colour('"thing"'))
+        # Nor is a cloak of oak. What is of oak still is.
+        for name in ("cloak", "soaked"):
+            self.assertEqual(colour('"%s"' % name), colour('"thing"'))
+        for name in ("old_oak", "Oak-2", "fumed oak"):
+            self.assertEqual(colour('"%s"' % name), colour('"oak"'))
 
     def test_the_part_fills_the_picture(self):
         for shape in ("sphere(1)", "box(0.1,0.1,3)", "box(5,1,0.1) | move(40,0,7)"):

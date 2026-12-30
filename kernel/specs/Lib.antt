@@ -7,6 +7,7 @@ from RattleGenerated.Prelude use
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or, replicate
 from std.List use Mem, Nodup
+pub from Rattle.core.specs.Text.Utf8 use IsUtf8
 
 -- Closed solids ----------------------------------------------------------------------------------
 

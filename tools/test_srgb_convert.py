@@ -149,6 +149,66 @@ class SrgbConvertTests(unittest.TestCase):
                 self.assertEqual(len(warns), 1)
                 self.assertIn("line 3:", warns[0])
 
+    def test_nested_colours_inside_color_are_converted(self):
+        for call, want in (
+            (
+                'color(box(1) | mat("m", emissive=(0.5, 0.5, 0.5)), 0.25, 0.25, 0.25)',
+                'color(box(1) | mat("m", emissive=(0.735, 0.735, 0.735)), 0.537, 0.537, 0.537)',
+            ),
+            (
+                'color(part=box(1) | mat("m", color=(0.5, 0.5, 0.5)), r=0.25, g=0.25, b=0.25)',
+                'color(part=box(1) | mat("m", color=(0.735, 0.735, 0.735)), r=0.537, g=0.537, b=0.537)',
+            ),
+            (
+                'color(r=0.25, g=0.25, b=0.25, part=box(1) | mat("m", emissive=(0.5, 0.5, 0.5)))',
+                'color(r=0.537, g=0.537, b=0.537, part=box(1) | mat("m", emissive=(0.735, 0.735, 0.735)))',
+            ),
+            (
+                'color(r=0.25, part=box(1) | mat("m", color2=(0.5, 0.5, 0.5)), g=0.25, b=0.25)',
+                'color(r=0.537, part=box(1) | mat("m", color2=(0.735, 0.735, 0.735)), g=0.537, b=0.537)',
+            ),
+            (
+                "color(box(1) | color(0.5, 0.5, 0.5, 0.25), 0.25, 0.25, 0.25)",
+                "color(box(1) | color(0.735, 0.735, 0.735, 0.25), 0.537, 0.537, 0.537)",
+            ),
+            (
+                "color(color(box(1), 0.5, 0.5, 0.5), 0.25, 0.25, 0.25)",
+                "color(color(box(1), 0.735, 0.735, 0.735), 0.537, 0.537, 0.537)",
+            ),
+            (
+                'color(color(box(1) | mat("m", color=(0.5, 0.5, 0.5)), 0.25, 0.25, 0.25), 0.75, 0.75, 0.75)',
+                'color(color(box(1) | mat("m", color=(0.735, 0.735, 0.735)), 0.537, 0.537, 0.537), 0.881, 0.881, 0.881)',
+            ),
+        ):
+            with self.subTest(call):
+                self.assertEqual(convert(call, "a.pipe"), (want, []))
+
+    def test_nested_colour_warning_inside_color_keeps_line_number(self):
+        src = 'color(\n    box(1) | mat("m", color=c),\n    r, 0.25, 0.25\n)\n'
+        out, warns = convert(src, "a.pipe")
+        self.assertEqual(out, src.replace("0.25", "0.537"))
+        self.assertEqual(
+            warns,
+            [
+                "a.pipe: line 2: color= is not plain numbers, left linear",
+                "a.pipe: line 1: colour part 'r' is an expression, left linear",
+            ],
+        )
+
+        trailing = (
+            'color(\n    r=x,\n    g=0.25,\n    b=0.25,\n'
+            '    part=box(1) | mat("m", color=(0.5, 0.5, 0.5), emissive=e)\n)\n'
+        )
+        out2, warns2 = convert(trailing, "a.pipe")
+        self.assertEqual(out2, trailing.replace("0.5", "0.735").replace("0.25", "0.537"))
+        self.assertEqual(
+            warns2,
+            [
+                "a.pipe: line 1: colour part 'x' is an expression, left linear",
+                "a.pipe: line 5: emissive= is not plain numbers, left linear",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

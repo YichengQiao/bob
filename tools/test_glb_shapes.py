@@ -249,6 +249,11 @@ class Shapes(unittest.TestCase):
         self.assertIn('moves nothing', error(('b', *moved), ('a', *glb([('face', sheet(flat)[0])]))))
         self.assertIn('one name', error(('a', *moved), ('a', *moved)))
 
+    def test_empty_scene_moves_nothing(self):
+        doc = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{}]}
+        with self.assertRaisesRegex(ValueError, 'blink: moves nothing'):
+            add_shapes(doc, bytearray(), [('blink', doc, bytearray())])
+
     def test_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             def at(name):

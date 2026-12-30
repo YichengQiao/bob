@@ -27,7 +27,7 @@ pub fn devices() -> String {
 
 /// Bob's `render`. If nobody asked for a card, one that fails leaves this picture and the rest to the CPU.
 #[allow(clippy::too_many_arguments)]
-pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
+pub fn render(sc: &Scene, parts: &Vec<&Mesh>, gpu: bool, clock: impl Fn(std::time::Instant) -> Real + Copy, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
     static LOST: AtomicBool = AtomicBool::new(false);
     let gpu = gpu && !LOST.load(Ordering::Relaxed);
     let image = super::render_on(sc, parts, gpu, clock, start, sum, moment, last, held, hair);
@@ -49,9 +49,43 @@ fn mark() -> Option<(i32, std::ffi::OsString)> {
     Some((card.parse().ok()?, file.into()))
 }
 
+/// Linked files may have unrelated names. Only the single-process batch can
+/// check them in script order, once the number of frames is known.
+fn separate_files(dir: &str, stems: &std::collections::HashSet<String>, exts: &[String]) -> Option<()> {
+    let mut files = std::collections::HashSet::new();
+    for entry in std::fs::read_dir(if dir.is_empty() { "." } else { dir }).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let Some((stem, ext)) = name.to_str()?.rsplit_once('.') else { continue };
+        if !exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+            continue;
+        }
+        // A script may have a variant number and then a frame number.
+        let stem = stem.to_uppercase();
+        let mut base = stem.as_str();
+        for _ in 0..2 {
+            if stems.contains(base) {
+                break;
+            }
+            let Some((head, suffix)) = base.rsplit_once('_') else { break };
+            if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+                break;
+            }
+            base = head;
+        }
+        if stems.contains(base) {
+            // A dangling link can start resolving when another worker writes.
+            if entry.file_type().ok()?.is_symlink() || !files.insert(crate::cli::path_key(entry.path().to_str()?, false)) {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
 /// Renders the scripts of a batch in two processes for every card: one reads its next scene while the other
 /// has the card. None if this is one of them, or there is nothing to share.
-pub fn halves(scripts: &[String], variants: usize, exts: &[String]) -> Option<Result<(), String>> {
+pub fn halves(scripts: &[String], variants: usize, exts: &[String], out_dir: &str) -> Option<Result<(), String>> {
     if scripts.len() < 2 || scripts.iter().any(|s| s == "-") || std::env::var_os(MARK).is_some() {
         return None;
     }
@@ -81,6 +115,7 @@ pub fn halves(scripts: &[String], variants: usize, exts: &[String]) -> Option<Re
             }
         }
     }
+    separate_files(out_dir, &stems, exts)?;
     // Filtering by name is ambiguous if a command or option value is also a
     // script (e.g. --ext png with a script called png). Keep all arguments then.
     let args = process::args();
@@ -135,19 +170,25 @@ pub(super) fn shared() -> Option<i32> {
 }
 
 /// Whether the GPU renders this moment of a frame. If not, says once why.
-pub(super) fn can(parts: &[&Mesh], moment: usize, last: bool) -> bool {
+pub(super) fn can(sc: &Scene, parts: &[&Mesh], moment: usize, last: bool) -> bool {
     static CPU: AtomicBool = AtomicBool::new(false);
     static SAID: AtomicBool = AtomicBool::new(false);
     bridge::MOMENT.set((moment as u32, last));
     // The moments of a frame are added up in one place, so the first decides for all of them.
     if moment == 0 {
-        CPU.store(parts.iter().any(|m| flat(m)), Ordering::Relaxed);
+        CPU.store(holed(sc) || parts.iter().any(|m| flat(m)), Ordering::Relaxed);
     }
     let cpu = CPU.load(Ordering::Relaxed);
     if cpu && !SAID.swap(true, Ordering::Relaxed) {
-        eprintln!("note: rendering on the CPU, because a part is too small this far from the origin for the GPU");
+        let why = if holed(sc) { "it has pictures with holes or of a loaded model" } else { "a part is too small this far from the origin for the GPU" };
+        eprintln!("note: rendering on the CPU, because {why}");
     }
     !cpu
+}
+
+/// Whether there are pictures with holes or those of a loaded model, which the kernels don't know.
+fn holed(sc: &Scene) -> bool {
+    sc.images.iter().any(|im| im.cut > 0) || sc.parts.iter().any(|p| p.1.mat.gl > 0)
 }
 
 /// Whether single precision would flatten the part, as gpu.rs checks.

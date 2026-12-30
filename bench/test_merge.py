@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 try:
     from PIL import Image
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import glb_atlas  # noqa: E402
 from glb_shapes import numbers  # noqa: E402
-from glb_uv import placed, places, read_glb  # noqa: E402
+from glb_uv import placed, places, read_glb, write_glb  # noqa: E402
 
 BOB = Path(os.environ.get('BOB', ROOT / 'bazel-bin/bob')).resolve()
 
@@ -165,6 +166,16 @@ class Merge(unittest.TestCase):
         a, b = Look(self.dir / 'a.glb'), Look(self.dir / 'b.glb')
         self.assertEqual(a.triangles.keys(), b.triangles.keys())
 
+    def test_solid_tile_fills_the_padding_without_pasting_each_pixel(self):
+        colour = (173, 62, 95)
+        im = Image.new('RGB', (1, 1), colour)
+        # A solid map can take the size of a larger picture on the same part.
+        for w, h, pad in ((1, 1, 8), (13, 27, 3)):
+            with patch.object(Image.Image, 'paste', side_effect=AssertionError('unexpected paste')):
+                tile = glb_atlas.tile(im, (w, h), pad)
+            self.assertEqual(tile.size, (w + 2 * pad, h + 2 * pad))
+            self.assertEqual(tile.tobytes(), bytes(colour) * tile.width * tile.height)
+
     def test_pictures_go_into_an_atlas(self):
         script = PLAIN + PICTURED
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=script)
@@ -177,6 +188,35 @@ class Merge(unittest.TestCase):
             self.same_look(self.dir / 'a.glb', self.dir / 'b.glb')
             self.closed('b.glb')
 
+    def test_atlas_only_moves_meshes_exclusive_to_its_scene(self):
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN)
+        doc, binary = read_glb(self.dir / 'a.glb')
+        # Both scenes show a through a shared parent. Only the second shows c and d.
+        parent = len(doc['nodes'])
+        doc['nodes'].append({'children': [0]})
+        doc.update(scene=1, scenes=[{'nodes': [parent, 1]}, {'nodes': [parent, 2, 3]}])
+        binary, n, _, apart = glb_atlas.join(doc, binary)
+        self.assertEqual(n, 2)
+        self.assertEqual({name for name, _ in apart}, {'a', 'b', 'e', 'f'})
+        self.assertEqual(doc['scenes'][0]['nodes'], [parent, 1])
+        self.assertEqual(doc['scenes'][1]['nodes'], [parent, 2, 3, len(doc['nodes']) - 1])
+        self.assertEqual([n['name'] for n in doc['nodes'] if 'mesh' in n], ['a', 'b', 'e', 'f', 'atlas'])
+        glb_atlas.write_glb(self.dir / 'b.glb', doc, binary)
+        self.same_look(self.dir / 'a.glb', self.dir / 'b.glb')
+
+    def test_atlas_with_no_materials(self):
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script='part = box(1)\n')
+        src, dst = self.dir / 'a.glb', self.dir / 'b.glb'
+        doc, binary = read_glb(src)
+        del doc['meshes'][0]['primitives'][0]['material']
+        del doc['materials']
+        write_glb(src, doc, binary)
+
+        glb_atlas.main([str(src), str(dst)])
+        result, _ = self.one(dst, 'atlas')
+        self.assertEqual([m['name'] for m in result['materials']], ['atlas'])
+        self.assertEqual(result['meshes'][0]['primitives'][0]['material'], 0)
+
     def test_atlas_names_what_it_leaves(self):
         (self.dir / 'quad.obj').write_text('v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nvt 3 0\nvt 0 3\nf 1/1 3/3 2/2\nf 1/1 2/2 4/3\nf 2/1 3/2 4/3\nf 3/1 1/2 4/3\n')
         script = PLAIN + REST + 'tiled = load("quad.obj") | mat("t", texture="sign.png")\n'
@@ -186,6 +226,20 @@ class Merge(unittest.TestCase):
         self.assertEqual(n, 6)
         self.assertEqual({name: why.split(',')[0] for name, why in apart}, {
             'glass_part': 'see-through', 'cloth_part': 'sheen', 'boxed_part': 'boxed picture', 'moving_part': 'moves', 'tiled': 'picture repeats'})
+
+    def test_atlas_keeps_normals_outward_after_reflection(self):
+        self.bob('eval', '-q', '--scene', '--out', 'a.glb', script='a = box(1)')
+        for scale in ((-2, 3, 1), (-2, -3, 1), (2, 3, 1)):
+            with self.subTest(scale=scale):
+                doc, binary = read_glb(self.dir / 'a.glb')
+                doc['nodes'][0]['scale'] = scale
+                binary, count, _, _ = glb_atlas.join(doc, binary)
+                self.assertEqual(count, 1)
+                at = doc['meshes'][0]['primitives'][0]['attributes']
+                pos, normals = (numbers(doc, binary, at[k]) for k in ('POSITION', 'NORMAL'))
+                # The box is centred on the origin. Every outward normal points away from it.
+                for p, n in zip(pos, normals):
+                    self.assertGreater(sum(x * y for x, y in zip(p, n)), 0)
 
     def test_atlas_without_room(self):
         self.bob('eval', '-q', '--scene', '--out', 'a.glb', script=PLAIN + PICTURED)

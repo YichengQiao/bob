@@ -8,6 +8,7 @@ the crate. Everything else in Bob is in `../src`, also plain Rattle; its proofs 
 | `is_closed(tris, n)` | A yes means `specs.Closed n tris`. Every corner names one of the first `n` vertices, no directed edge appears twice, and every edge is matched by its reverse. This is the check behind "watertight: ok". |
 | `edges(tris)` | The three directed edges of each triangle, in order. |
 | `in_range(tris, n)` | Yes exactly when every corner is below `n`. |
+| `text(bytes)` | The text that the bytes are, or `None` exactly when they are not UTF-8. |
 | `glb(json, bin)` | The bytes of a GLB file, laid out as glTF 2.0's "Binary glTF Layout" says, or `None` past the format's 4 GB limit. |
 
 The definitions behind these contracts are in `specs/Lib.antt`. The proofs go in `proofs/`.

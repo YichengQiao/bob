@@ -10,6 +10,7 @@ resized: the atlas gets as large as it has to, up to --most.
 Left as they are, and named with the reason: parts that a clip moves or on a skeleton, blendshapes,
 glass and others one can see through, sheen, vertex colours, pictures that repeat (UVs past 0..1) or
 that are boxed on (unwrap() gives a part UVs for its picture), and pictures the atlas has no room for.
+Only parts exclusive to the default scene (or the first if unspecified) are joined.
 Patterns such as wood or marble are one colour, as in any GLB. The nodes of the joined parts stay,
 with their names and without a mesh. For plain colours alone `bob eval --merge` needs no script.
 
@@ -116,6 +117,10 @@ def pack(sizes):
 
 def tile(im, size, pad):
     """A picture of that size, with `pad` more pixels of it around, as it repeats."""
+    if im.size == (1, 1):
+        w, h = size
+        return Image.new('RGB', (w + 2 * pad, h + 2 * pad), im.getpixel((0, 0)))
+
     def around(im, x0, y0):
         (w, h), out = im.size, Image.new('RGB', (im.width + 2 * x0, im.height + 2 * y0))
         for x in range(x0 % w - w, out.width, w):
@@ -133,18 +138,26 @@ def tile(im, size, pad):
 def join(doc, binary, pad=8, most=8192):
     """Join what can be joined. Returns the new binary part, how many parts and pixels it is, and [(name, why not)]."""
     nodes = doc.get('nodes', [])
-    todo = [c['target'].get('node') for a in doc.get('animations', []) for c in a['channels']]
-    moving = set()
-    while todo:
-        i = todo.pop()
-        if i is not None and i not in moving:
-            moving.add(i)
-            todo += nodes[i].get('children', [])
+
+    def below(roots):
+        seen, todo = set(), list(roots)
+        while todo:
+            i = todo.pop()
+            if i is not None and i not in seen:
+                seen.add(i)
+                todo += nodes[i].get('children', [])
+        return seen
+
+    moving = below(c['target'].get('node') for a in doc.get('animations', []) for c in a['channels'])
+    scenes, active = doc.get('scenes', []), doc.get('scene', 0)
+    # The atlas is added to one scene only. A shared root shares its entire subtree.
+    own = below(scenes[active].get('nodes', [])) if scenes else set()
+    own -= below(n for i, s in enumerate(scenes) if i != active for n in s.get('nodes', []))
     where = {id(n): m for spots in places(doc) for m, ns in spots for n in ns}
     apart, parts = [], []
     for i, node in enumerate(nodes):
         if 'mesh' in node:
-            why = why_not(doc, binary, node, i in moving)
+            why = why_not(doc, binary, node, i in moving) if i in own else 'not exclusive to this scene'
             if why:
                 apart.append((node.get('name', f'node {i}'), why))
             else:
@@ -207,13 +220,15 @@ def join(doc, binary, pad=8, most=8192):
     for node in parts:
         m = where[id(node)]
         turned = sum(m[k] * (m[4 + (k + 1) % 3] * m[8 + (k + 2) % 3] - m[4 + (k + 2) % 3] * m[8 + (k + 1) % 3]) for k in range(3)) < 0
+        # The cofactors in placed() carry the sign of the determinant. Undo it when reversing the winding.
+        sign = -1 if turned else 1
         for prim, one in zip(doc['meshes'][node['mesh']]['primitives'], looks(node)):
             t, at = tiles.index(one), prim['attributes']
             p, n = placed(m, *(numbers(doc, binary, at[a]) for a in ('POSITION', 'NORMAL')))
             idx = [len(pos) + k for k, in numbers(doc, binary, prim['indices'])]
             order += [k for j in range(0, len(idx), 3) for k in (idx[j:j + 3][::-1] if turned else idx[j:j + 3])]
             pos += p
-            nrm += [(x / d, y / d, z / d) for x, y, z in n for d in (math.hypot(x, y, z) or 1,)]
+            nrm += [(x / d, y / d, z / d) for x, y, z in n for d in (sign * math.hypot(x, y, z) or 1,)]
             (x, y), (w, h) = spots[t], sizes[t]
             pictured = any(index is not None for _, index, _ in one)
             for u, v in numbers(doc, binary, at['TEXCOORD_0']) if pictured else [(0.5, 0.5)] * len(p):
@@ -244,7 +259,7 @@ def join(doc, binary, pad=8, most=8192):
     if ext:
         material['extensions'] = ext
         doc['extensionsUsed'] = sorted({*doc.get('extensionsUsed', []), *ext})
-    doc['materials'].append(material)
+    doc.setdefault('materials', []).append(material)
 
     attributes = {'POSITION': vectors(doc, binary, pos, bounds=True), 'NORMAL': vectors(doc, binary, nrm)}
     acc = doc['accessors']
@@ -259,7 +274,7 @@ def join(doc, binary, pad=8, most=8192):
     doc['meshes'].append({'name': 'atlas', 'primitives': [
         {'attributes': attributes, 'indices': len(acc) - 1, 'material': len(doc['materials']) - 1}]})
     nodes.append({'name': 'atlas', 'mesh': len(doc['meshes']) - 1})
-    doc['scenes'][doc.get('scene', 0)].setdefault('nodes', []).append(len(nodes) - 1)
+    scenes[active].setdefault('nodes', []).append(len(nodes) - 1)
     return clean(doc, binary), len(parts), (wide, high), apart
 
 

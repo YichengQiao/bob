@@ -3,6 +3,8 @@ import math
 import os
 import re
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -89,6 +91,30 @@ class TextureTests(unittest.TestCase):
                     im.save(src)
                     main([src, out, "--linear"])
                     with open(out, "rb") as f:
+                        outputs.append(f.read())
+                self.assertEqual(*outputs)
+
+    def test_float_tiff_nonfinite_samples_do_not_change_finite_heights(self):
+        # Compare actual CLI output to the same map with the expected bytes.
+        for heights, expected in (
+            ([math.nan, -1.0, 2.0, 4.0], [0, 0, 128, 255]),
+            ([2.0, 4.0, math.inf, -math.inf], [128, 255, 255, 0]),
+            ([0.0, 0.5, 1.0, math.nan], [0, 128, 255, 0]),
+            ([math.nan, -math.inf, math.nan, -math.inf], [0, 0, 0, 0]),
+        ):
+            with self.subTest(heights=heights), tempfile.TemporaryDirectory() as d:
+                outputs = []
+                for mode, samples in (("F", heights), ("L", expected)):
+                    source = os.path.join(d, mode + ".tiff")
+                    target = os.path.join(d, mode + ".hdr")
+                    image = Image.new(mode, (8, 2))
+                    image.putdata(samples * 4)
+                    image.save(source)
+                    result = subprocess.run(
+                        [sys.executable, os.path.join(os.path.dirname(__file__), "totex.py"),
+                         source, target, "--linear"], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    with open(target, "rb") as f:
                         outputs.append(f.read())
                 self.assertEqual(*outputs)
 

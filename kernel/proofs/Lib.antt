@@ -5,13 +5,17 @@ from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
 from native.List use elements, lengths
 from std.List use Mem, append-nil, append_assoc
 from native.Bool use eqb-eq-true_iff
-from Rattle.kernel.crate.needs use is_closed-returns-goal, meets-returns-goal, pad-loop-bytes-preserved-goal
+from Rattle.kernel.crate.needs use arrange-loop-j-preserved-goal, arrange-loop-next-init-goal, arrange-loop-next-preserved-2-goal, is_closed-returns-goal, meets-returns-goal, trade-returns-goal, pad-loop-bytes-preserved-goal, text-loop-i-preserved-2-goal, text-loop-i-preserved-goal
+from Rattle.core.specs.Text.Utf8 use IsFirst, encode
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii, utf8_after, utf8_before
+from native.List use drop-drop
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
-from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-mem, length-append, replicate, replicate-append-replicate
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-mem, length-append, replicate, replicate-append-replicate, set
 from std.Path use ap, subst, sym, ◌∙◌
 from std.List use Nodup, Nodup-nil, Perm
 use std.List.Perm
@@ -20,7 +24,6 @@ from std.List use Mem-prop
 from native.List use get_or_of_mem
 from std.Logic use ∥∥₁_elim
 from std.HLevel use ¬_prop, ⊥_prop, ×_prop
-from Rattle.core.specs.Traits.Cmp use nat_cmp, Greater
 from Rattle.kernel.specs use edges, flip
 
 -- What a list holds at some index is among its members.
@@ -66,12 +69,6 @@ pad-loop-bytes-preserved known =
   (step ∙ ap (λ n. old ++ replicate n fill) (sym count), omega (len-new, inv.1), omega (len-new, below, inv.1))
 
 
--- The integer order says "not greater" only when the first is at most the second.
-pub le-of-not-greater : (x y : ℕ) → (nat_cmp x y ≡ Greater → ⊥) → x ≤ y
-le-of-not-greater x y h =
-  let c : (y < x) ⊎ (x ≤ y) = omega in
-  elim c [ inl lt ↦ absurd (h (grind lt)) | inr le ↦ le ]
-
 -- A list whose members strictly increase with their index has no repeats.
 pub strict-nodup : (l : List ℕ)
     → ((i j x y : ℕ) → i < j → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y → x < y)
@@ -83,48 +80,114 @@ strict-nodup (a ∷ l) h =
         absurd (omega (h 0 (suc w.0) a a omega refl at)) in
   (Nodup-cons).1 (fresh, strict-nodup l (λ i j x y lt ex ey. h (suc i) (suc j) x y omega ex ey))
 
+-- Taking the item at an index out for x leaves the same items, with x and the one taken trading places.
+pub moved : {A : Type 0} (x y : A) (l : List A) (j : ℕ) → get_elem? l j ≡ Some y → Perm (x ∷ l) (y ∷ set l j x)
+moved x y [] j at = absurd (grind at)
+moved x y (a ∷ l) zero at =
+  let same : a ≡ y = grind at in
+  subst (λ v. Perm (x ∷ a ∷ l) (v ∷ x ∷ l)) same (Perm.swap a x l)
+moved x y (a ∷ l) (suc j) at =
+  Perm.trans (Perm.swap a x l) (Perm.trans (Perm.cons a (moved x y l j at)) (Perm.swap y a (set l j x)))
+
+-- So does trading two of a list.
+pub traded : {A : Type 0} (x y : A) (l : List A) (i j : ℕ)
+    → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y → Perm l (set (set l i y) j x)
+traded x y [] i j ax ay = absurd (grind ax)
+traded x y (a ∷ l) zero zero ax ay =
+  let same : a ≡ x = grind ax in
+  subst (λ v. Perm (a ∷ l) (v ∷ l)) same Perm.rfl
+traded x y (a ∷ l) zero (suc j) ax ay =
+  let same : x ≡ a = grind ax in
+  subst (λ v. Perm (v ∷ l) (y ∷ set l j x)) same (moved x y l j ay)
+traded x y (a ∷ l) (suc i) zero ax ay =
+  let same : y ≡ a = grind ay in
+  subst (λ v. Perm (v ∷ l) (x ∷ set l i y)) same (moved y x l i ax)
+traded x y (a ∷ l) (suc i) (suc j) ax ay = Perm.cons a (traded x y l i j ax ay)
+
+pub trade-returns {𝓁} : trade-returns-goal {𝓁}
+trade-returns known = elim known.after-if-i-len.branch [
+    inl way ↦
+      let s = way.swap.ensures.value in
+      let p : Perm way.deref_mut.result.old way.deref_mut.result.new =
+          subst (Perm way.deref_mut.result.old) (sym s.4) (traded s.0 s.1 _ known.args.i known.args.j s.2 s.3) in
+      subst (λ l. Perm l known.args.keys.new) way.deref_mut.ensures.before
+        (subst (Perm way.deref_mut.result.old) way.deref_mut.ensures.after p)
+  | inr way ↦ subst (Perm known.args.keys.old) (sym way.end-keys) Perm.rfl
+  ]
+
+pub arrange-loop-next-init {𝓁} : arrange-loop-next-init-goal {𝓁}
+arrange-loop-next-init known = Perm.rfl
+
+pub arrange-loop-next-preserved-2 {𝓁} : arrange-loop-next-preserved-2-goal {𝓁}
+arrange-loop-next-preserved-2 known =
+  let old = known.args.keys.old in
+  let so-far = known.loop-next.invariant in
+  elim known.after-match-get_mut-2.branch [
+      inl way ↦ elim way.if-of-v.branch [
+          inl other ↦ subst (Perm old) (sym (way.keys-is ∙ other.keys-is)) (Perm.trans so-far other.trade.ensures.value)
+        | inr own ↦ subst (Perm old) (sym (way.keys-is ∙ own.keys-is)) so-far
+        ]
+    | inr way ↦ subst (Perm old) (sym way.keys-is) so-far
+    ]
+
+pub arrange-loop-j-preserved {𝓁} : arrange-loop-j-preserved-goal {𝓁}
+arrange-loop-j-preserved known = Perm.trans known.loop-j.invariant known.trade-then-deref-deref.ensures.value
+
 -- An index that holds a value is below the length.
 pub at-lt : {A : Type 0} (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ Some x → i < length l
 at-lt l i e =
   let c : (i < length l) ⊎ (length l ≤ i) = omega in
   elim c [ inl lt ↦ lt | inr ge ↦ absurd (grind (get_elem?-eq-none l ge, e)) ]
 
--- After sorting, the keys are the triangles' edges in another order. The first scan saw no two equal
--- neighbours, so the keys strictly increase and have no repeats; the second saw each key's reverse among
--- them. Both carry over to the edges, since a permutation keeps members and repeats.
+-- Where each is less than the next, each is less than all that follow.
+pub rising : (l : List ℕ) (n : ℕ) → length l ≤ n
+    → ((k x y : ℕ) → suc k < n → get_elem? l k ≡ Some x → get_elem? l (suc k) ≡ Some y → x < y)
+    → (i j x y : ℕ) → i < j → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y → x < y
+rising l n all step i zero x y lt ex ey = absurd (omega lt)
+rising l n all step i (suc j) x y lt ex ey =
+  let jl : suc j < length l = at-lt l (suc j) ey in
+  let c : (i ≡ j) ⊎ (i < j) = omega in
+  elim c [
+      inl same ↦ step j x y (omega (jl, all)) (subst (λ (v : ℕ). get_elem? l v ≡ Some x) same ex) ey
+    | inr less ↦
+        let z = get_or l j 0 in
+        let ez : get_elem? l j ≡ Some z = get_elem?-eq-get_or l 0 (omega jl) in
+        omega (rising l n all step i j x z less ex ez, step j z y (omega (jl, all)) ez ey)
+    ]
+
+-- The keys are the triangles' edges in another order. The first scan saw each less than the next, so the
+-- keys strictly increase and have no repeats; the second saw each key's reverse among them. Both carry over
+-- to the edges, since a permutation keeps members and repeats.
 pub is_closed-returns {𝓁} : is_closed-returns-goal {𝓁}
 is_closed-returns known _ =
-  let K = known.borrow-deref_mut.new in
+  let K = known.borrow-arrange.new in
   let E = edges known.args.tris.now in
-  let a = known.deref_mut.ensures.after in
-  let old-is : known.deref_mut.result.old ≡ E = known.deref_mut.ensures.before ∙ known.edges-keys.ensures.value in
-  let p1 : Perm known.deref_mut.result.old K =
-      subst (λ (l : List ℕ). Perm known.deref_mut.result.old l) a known.sort_unstable.ensures.permutes in
-  let pEK : Perm E K = subst (λ (l : List ℕ). Perm l K) old-is p1 in
+  let pEK : Perm E K = subst (λ (l : List ℕ). Perm l K) known.edges-keys.ensures.value known.arrange-next.ensures.value in
   let len-i : length K ≤ known.loop-i.i = omega (known.loop-i-test.is, known.len.ensures.value) in
   let len-j : length K ≤ known.loop-j.j = omega (known.loop-j-test.is, known.len-2.ensures.value) in
-  let sorted : (i j x y : ℕ) → i < j → get_elem? K i ≡ Some x → get_elem? K j ≡ Some y → x ≤ y =
-      λ i j x y lt ex ey. le-of-not-greater x y (known.sort_unstable.ensures.sorts i j x y lt
-          (subst (λ (l : List ℕ). get_elem? l i ≡ Some x) (sym a) ex)
-          (subst (λ (l : List ℕ). get_elem? l j ≡ Some y) (sym a) ey)) in
-  let strict : (i j x y : ℕ) → i < j → get_elem? K i ≡ Some x → get_elem? K j ≡ Some y → x < y =
-      λ i j x y lt ex ey.
-        let jl : j < length K = at-lt K j ey in
-        let z = get_or K (suc i) 0 in
-        let ez : get_elem? K (suc i) ≡ Some z = get_elem?-eq-get_or K 0 (omega (lt, jl)) in
-        let apart : x ≢ z = known.loop-i.invariant.1 i x z (omega (lt, jl, len-i)) ex ez in
-        let xz : x ≤ z = sorted i (suc i) x z omega ex ez in
-        let c : (suc i ≡ j) ⊎ (suc i < j) = omega in
-        let zy : z ≤ y = elim c [
-            inl same ↦
-              let zy-eq : z ≡ y = grind (same, ez, ey) in
-              omega zy-eq
-          | inr more ↦ sorted (suc i) j z y more ez ey
-          ] in
-        omega (apart, xz, zy) in
+  let strict = rising K known.loop-i.i len-i known.loop-i.invariant.1 in
   let pairs : (e : ℕ) → Mem e E → Mem (flip e) E × (flip e ≢ e) = λ e m.
       ∥∥₁_elim (get_or_of_mem K e ((Perm.mem_iff pEK).0 m)) (×_prop Mem-prop ¬_prop) λ w.
         let at : get_elem? K w.0 ≡ Some e = get_elem?-eq-get_or K e w.1 ∙ ap Some w.2 in
         let r = known.loop-j.invariant w.0 e (omega (w.1, len-j)) at in
         ((Perm.mem_iff pEK).1 r.0, r.1) in
   ((known.in_range.ensures.value).0 known.if-not-in_range.is, Perm.nodup (Perm.symm pEK) (strict-nodup K strict), pairs)
+
+-- Text ------------------------------------------------------------------------------------------
+
+pub text-loop-i-preserved {𝓁} : text-loop-i-preserved-goal {𝓁}
+text-loop-i-preserved known =
+  let bytes = known.args.bytes.now in
+  let i = known.loop-i.i in
+  let c = known.element-bytes.value in
+  let small : c < 128 = known.if-bytes-lt128.is in
+  let split : drop i bytes ≡ encode c ++ drop known.i.result bytes =
+      grind (drop_next bytes i known.element-bytes.is, encode_ascii small, known.i.is) in
+  let first : IsFirst (drop i bytes) c (drop known.i.result bytes) = (inl (omega only small), split) in
+  (λ rest. known.loop-i.invariant.0 (utf8_before c _ first rest), λ all. utf8_after c _ first (known.loop-i.invariant.1 all))
+
+pub text-loop-i-preserved-2 {𝓁} : text-loop-i-preserved-2-goal {𝓁}
+text-loop-i-preserved-2 known =
+  let c = known.in-Ok.field-0 in
+  let first : IsFirst (drop known.loop-i.i known.args.bytes.now) c (drop known.i.result known.args.bytes.now) = grind drop-drop in
+  (λ rest. known.loop-i.invariant.0 (utf8_before c _ first rest), λ all. utf8_after c _ first (known.loop-i.invariant.1 all))

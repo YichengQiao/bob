@@ -20,8 +20,9 @@ pub(super) fn run(
     // The moments of motion blur are added up on the CPU, one after the other.
     if n == 1 || it.scene.render.shutter.0 > 0.0 {
         let mut stats = String::new();
+        let mut sum = (Vec::new(), None);
         for k in 0..n {
-            stats = write_frame(picture(it, src, o, k, n, fps)?, o, k, n, fps, written)?;
+            stats = write_frame(picture(it, src, o, k, n, fps, &mut sum)?, o, k, n, fps, written)?;
         }
         return Ok(stats);
     }

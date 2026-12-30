@@ -35,6 +35,40 @@ def apart(a, b):
 
 
 class Fast(unittest.TestCase):
+    def test_orthographic_eye_plane(self):
+        def row(parts):
+            scene = parts + """
+camera((0,0,0), (0,1,0), ortho=true)
+world(color=(0,0,0))
+render(size=(96,64), ground=false, bloom=0, exposure=0)
+"""
+            _, (rgb,) = pictures(scene, "--fast")
+            return [rgb[i:i + 3] for i in range(32 * 96 * 3, 33 * 96 * 3, 3)]
+
+        red = ' | mat("neon", color=(1,0,0), emission=1)'
+        # A red wall behind the eye must not hide the green one ahead.
+        front = 'a = box(1,.2,1, at=(0,1,0)) | mat("neon", color=(0,1,0), emission=1)\n'
+        r, g, _ = row(front + 'b = box(1,.2,1, at=(0,-1,0))' + red)[48]
+        self.assertGreater(g, r)
+        # One plate crosses the eye plane. Only its right half is visible.
+        plate = row('p = box(2,.05,1) | rot(0,0,35)' + red)
+        self.assertEqual(plate[38], [0, 0, 0])
+        self.assertGreater(plate[58][0], 0)
+        # Both depths round to 1 in the float32 buffer.
+        thin = 'p = box(1000,.00002,1000, at=(0,%s,0))' + red
+        self.assertGreater(row(thin % '.00004')[48][0], 0)
+        self.assertEqual(row(thin % '-.00004')[48], [0, 0, 0])
+
+    def test_orthographic_wall_ending_at_the_eye(self):
+        scene = """
+p = box(1,.2,1, at=(0,-.1,0)) | mat("neon", color=(1,0,0), emission=1)
+camera((0,0,0), (0,1,0), ortho=true)
+world(color=(0,0,0))
+render(size=(95,63), ground=false, bloom=0, exposure=0)
+"""
+        _, (rgb,) = pictures(scene, "--fast")
+        self.assertFalse(any(rgb))
+
     def test_close_to_the_traced_picture(self):
         said, (drawn,) = pictures(SCENE % "", "--fast")
         self.assertIn("drawn (--fast)", said)

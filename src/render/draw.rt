@@ -189,7 +189,12 @@ struct Sheet<'a> {
     limit: &'a [f32],
     /// y0, y1 and w.
     a: V3,
+    c: &'a Ctx<'a>,
+    /// The material whose picture has holes that is drawn now, or `NONE`.
+    holes: usize,
 }
+
+const NONE: usize = usize::MAX;
 
 /// Triangle i is number i + 1. Pieces of strands count from `HAIR`.
 const GROUND: u32 = 1 << 31;
@@ -204,7 +209,7 @@ fn int(x: Real, most: usize) -> usize {
 impl Sheet<'_> {
     /// Draws `id` where the first three of `l`, each a x + b y + c, are above 0, with the last as its depth.
     #[inline(never)]
-    fn fill(&mut self, l: &[V3; 4], lo: V3, hi: V3, id: u32) {
+    fn fill(&mut self, l: &[V3; 4], lo: V3, hi: V3, id: u32, clip_eye: bool) {
         let (x0, x1) = (int(lo.x, self.w), int(hi.x + 1.0, self.w));
         let (mut y, y1) = (int(lo.y, self.y1).max(self.y0), int(hi.y + 1.0, self.y1));
         let step = 8 / self.per.max(1);
@@ -250,12 +255,19 @@ impl Sheet<'_> {
                 let i = row.wrapping_add(x).wrapping_mul(self.per);
                 let xx = rl(x.f());
                 let e = |k: usize| all(l[k].x * xx + at[k]) + add[k];
-                let d = e(3);
+                let depth = l[3].x * xx + at[3];
+                let d = all(depth) + add[3];
                 let old = load(&self.d, i);
                 let d = if self.limit.is_empty() { d } else { d.simd_lt(load(self.limit, i) * f32x8::splat(0.99999)).select(d, zero) };
                 let m = d.simd_gt(old);
                 if m.any() {
-                    let m = m & e(0).simd_ge(zero) & e(1).simd_ge(zero) & e(2).simd_ge(zero);
+                    // Orthographic depth is 1 at the eye. Subtract before rounding to f32
+                    // so a surface just ahead still has a negative offset from that plane.
+                    let m = if clip_eye { m & (all(depth - 1.0) + add[3]).simd_lt(zero) } else { m };
+                    let mut m = m & e(0).simd_ge(zero) & e(1).simd_ge(zero) & e(2).simd_ge(zero);
+                    if self.holes != NONE && m.any() {
+                        m = m & self.sift(m.to_bitmask(), e(0), e(1), e(2), id).simd_gt(zero);
+                    }
                     store(&mut self.d, i, m.select(d, old));
                     let was = load(&self.id, i);
                     store(&mut self.id, i, m.select(what, was));
@@ -263,6 +275,22 @@ impl Sheet<'_> {
                 x = x.wrapping_add(step);
             }
         }
+    }
+
+    /// 1 for those of the points `left` that are not in holes of the picture on triangle `id`, by how near they are to its three corners,
+    /// over how far off.
+    #[inline(never)]
+    fn sift(&self, mut left: u64, a: f32x8, b: f32x8, c: f32x8, id: u32) -> f32x8 {
+        let all = f32x8::splat(1.0) / (a + b + c);
+        let (b, c, mut is) = ((b * all).to_array(), (c * all).to_array(), [0f32; 8]);
+        while left != 0 {
+            let k = left.trailing_zeros() as usize;
+            if self.c.there(self.holes, ((id as usize).wrapping_sub(1), num(&b, k), num(&c, k))) >= rl(0.5) {
+                *is.at_mut(k) = 1.0;
+            }
+            left &= left.wrapping_sub(1);
+        }
+        f32x8::from_array(is)
     }
 
     /// Draws a triangle.
@@ -278,6 +306,12 @@ impl Sheet<'_> {
         // How far inside of each side a point is, over how far off: 1 there at the other corner. That holds for
         // what is partly behind too.
         let [a, b, c, n] = q;
+        // Only camera bands use PER samples. Leave shadow and environment maps alone.
+        // Drop a whole face on or behind the eye before interpolation can round its depth.
+        let clip_eye = self.per == PER && v.far > rl(0.0) && n.max_comp() >= rl(1.0);
+        if clip_eye && n.x >= rl(1.0) && n.y >= rl(1.0) && n.z >= rl(1.0) {
+            return;
+        }
         let mut l = [b.cross(c), c.cross(a), a.cross(b), V3::zero()];
         let k = 1.0 / a.dot(l[0]);
         if !(k.abs() < rl(1e12)) {
@@ -292,7 +326,7 @@ impl Sheet<'_> {
                 return;
             }
         }
-        self.fill(&l, lo, hi, id);
+        self.fill(&l, lo, hi, id, clip_eye);
     }
 }
 
@@ -388,8 +422,12 @@ const LIT: usize = FREE + WAYS;
 /// n times 0, by a loop that the compiler may widen.
 #[inline(never)]
 fn blank(n: usize) -> Vec<f32> {
-    let mut out = room(n);
-    for _ in 0..n {
+    let mut out: Vec<f32> = room(n);
+    for _ in 0..n / 32 {
+        let _ = out.extend_from_slice(&[0.0; 32]);
+    }
+    while out.len() < n {
+        crate::math::calm();
         let _ = out.push_within_capacity(0.0);
     }
     out
@@ -524,7 +562,7 @@ impl<'a> Stage<'a> {
     #[inline(never)]
     fn part(&self, i: u32) -> (&Tri, usize, u32) {
         let n = self.c.bvh.tris.len();
-        let (b, i, id) = if (i as usize) < n { (self.c.bvh, i as usize, i.wrapping_add(1)) } else { (&self.c.hair, (i as usize).wrapping_sub(n), i.wrapping_sub(n.u32_in()).wrapping_add(HAIR)) };
+        let (b, i, id) = if (i as usize) < n { (self.c.bvh, i as usize, i.wrapping_add(1)) } else { (&*self.c.hair, (i as usize).wrapping_sub(n), i.wrapping_sub(n.u32_in()).wrapping_add(HAIR)) };
         (b.tris.at(i), b.attrs.at(i).mat as usize, id)
     }
 
@@ -536,15 +574,16 @@ impl<'a> Stage<'a> {
         // Room for whole lanes, and for what is in the maps of the lamps none.
         let w = v.w.wrapping_add(7) / 8 * 8;
         let n = w.wrapping_mul(y1.wrapping_sub(y0)).wrapping_mul(per);
-        let mut s = Sheet { w, y0, y1, per, d: if d.is_empty() { blank(n) } else { d }, id: blank(if kinds == SOLID { 0 } else { n }), limit, a: v3(rl(y0.f()), rl(y1.f()), rl(w.f())) };
+        let mut s = Sheet { w, y0, y1, per, d: if d.is_empty() { blank(n) } else { d }, id: blank(if kinds == SOLID { 0 } else { n }), limit, a: v3(rl(y0.f()), rl(y1.f()), rl(w.f())), c: self.c, holes: NONE };
         let z = vf(0.0, 0.0, 1.0);
         if let (Some(g), true) = (self.c.ground, kinds >= 8) {
-            s.fill(&[z, z, z, v.plane(&z.mul(g.0), &z)], V3::zero(), V3::splat(rl(1e6)), GROUND);
+            s.fill(&[z, z, z, v.plane(&z.mul(g.0), &z)], V3::zero(), V3::splat(rl(1e6)), GROUND, per == PER && v.far > rl(0.0));
         }
         let (cx, side) = (if v.far > rl(0.0) { rl(0.0) } else { v.mid().0 }, rl(v.w.f()));
         let much = (cx * cx + v.r.len2()).sqrt();
         let mut k = 0;
         while let Some(i) = list.get(k) {
+            crate::math::calm();
             if k % 32 == 0 && per == 1 {
                 let (mid, r) = self.balls.at(k / 32);
                 // How far in from each side, and from the place seen from and as far as it sees.
@@ -559,9 +598,11 @@ impl<'a> Stage<'a> {
             }
             k = k.wrapping_add(1);
             let (t, m, id) = self.part(*i);
-            if *self.kind.at(m) & kinds == 0 {
+            let kind = *self.kind.at(m);
+            if kind & kinds == 0 {
                 continue;
             }
+            s.holes = if self.c.mats.at(m).cut > rl(0.0) && kind != CLEAR && id < HAIR { m } else { NONE };
             let q = t.p0.add(t.e1);
             let mut c = [t.p0, q, t.p0.add(t.e2)];
             if id >= HAIR {
@@ -584,7 +625,12 @@ impl<'a> Stage<'a> {
         let v = self.v;
         let mut out = lists(v.h.wrapping_add(BAND - 1) / BAND);
         let mut q = [V3::zero(); 4];
-        for i in 0..self.c.bvh.tris.len().wrapping_add(self.c.hair.tris.len()).u32_in() {
+        let mut all = super::order(self.c, super::ALL);
+        for i in 0..self.c.hair.tris.len() {
+            all.put(i.wrapping_add(self.c.bvh.tris.len()));
+        }
+        for i in all {
+            let i = i.u32_in();
             let (t, m, id) = self.part(i);
             let x = if id < HAIR { t.e1.cross(t.e2) } else { V3::zero() };
             let (r, last) = if id < HAIR { (rl(0.0), t.p0.add(t.e2)) } else { (fmax(t.e2.x, t.e2.x + t.e2.y), t.p0) };
@@ -596,7 +642,6 @@ impl<'a> Stage<'a> {
             let r = r * v.u.len() / fmax(lo.z, rl(1e-3));
             let (a, end) = (lo.y - r, if hi.z > rl(0.0) { hi.y + r } else { rl(0.0) });
             for (k, x) in [v3(by, much, rl(0.0)), mid].iter().enumerate() {
-                calm();
                 let b = self.bulk.at_mut(m.wrapping_mul(2).wrapping_add(k));
                 *b = b.add(*x);
             }
@@ -614,7 +659,6 @@ impl<'a> Stage<'a> {
             if end > rl(0.0) {
                 let mut j = fmax(a, rl(0.0)).to_usize() / BAND;
                 while let (Some(l), true) = (out.get_mut(j), rl(j.wrapping_mul(BAND).f()) <= end) {
-                    calm();
                     l.put(i);
                     j = j.up();
                 }
@@ -1085,7 +1129,7 @@ impl<'a> Stage<'a> {
             return (d, t, Surf { p: o.on(&d, if id == 0 { rl(0.0) } else { t }), n, ng: n, front, mat, on: (0, rl(0.0), rl(0.0)) });
         }
         let hair = id >= HAIR;
-        let (b, i) = if hair { (&c.hair, (id - HAIR) as usize) } else { (c.bvh, (id as usize).wrapping_sub(1)) };
+        let (b, i) = if hair { (&*c.hair, (id - HAIR) as usize) } else { (c.bvh, (id as usize).wrapping_sub(1)) };
         let t = b.tris.at(i);
         // Where the ray meets its plane, for a strand the one that turns its flat side here.
         let s = o.sub_far(&t.p0);
@@ -1158,7 +1202,6 @@ impl<'a> Stage<'a> {
     }
 
     /// What s is made of.
-    #[inline(never)]
     fn stuff(&self, s: &Surf, d: &V3, t: Real) -> (Mat, V3) {
         let c = self.c;
         if s.on.0 >= STRAND {
@@ -1206,7 +1249,7 @@ impl<'a> Stage<'a> {
             (m.base, m.rough) = (V3::zero(), m.rough.max(rl(0.08)));
             l = mix(l, g + self.direct(s, m, n, &d.neg(), a, f32x4::splat(0.0)) + four(&m.emit), m.transmission * (1.0 - m.metallic));
         }
-        mix(self.behind(under.1, i, j, d), l, part(raw.alpha))
+        mix(self.behind(under.1, i, j, d), l, self.c.there(s.mat, s.on))
     }
 
     /// The colour of a pixel, or of the last one there is, seen along d: where a transparent picture has nothing, that
@@ -1486,6 +1529,7 @@ impl<'a> Stage<'a> {
         }
         discard(rows);
         free!(ids);
+        free!(seen);
     }
 
     /// Draws pass 0 to 2 of `lists` over the picture `pic`.
@@ -1526,7 +1570,7 @@ pub fn draw(c: &Ctx, cam: &Cam, w: usize, h: usize, lo: V3, hi: V3, threads: usi
     let v = View::new(&cam.pos, &cam.fwd, &cam.right.mul(k), &cam.up.mul(k), far, w, h);
     let (mut kind, mut clear) = (Vec::new(), false);
     for m in c.mats {
-        let thin = m.alpha < rl(1.0) || m.transmission > rl(0.0) && m.metallic < rl(1.0);
+        let thin = if m.cut > rl(0.0) { m.cut > rl(1.0) } else { m.alpha < rl(1.0) } || m.transmission > rl(0.0) && m.metallic < rl(1.0);
         clear = clear || thin;
         kind.put(if thin { CLEAR } else if m.emissive.max_comp() * m.emission_strength > rl(0.0) { GLOWS } else { SOLID });
     }

@@ -13,6 +13,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import test_textures
+
 BOB = Path(os.environ.get("BOB", Path(__file__).resolve().parents[1] / "target/bob-fbx")).resolve()
 MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
 NULL = bytes(13)
@@ -233,6 +235,18 @@ render(frames=4, fps=4, size=(480,480))'''
             values = curve.value("KeyValueFloat")
             self.assertEqual((values[0], values[-1]), (first, last))
 
+    def test_one_layer(self):
+        script = "mesh([(-1,-2,0),(1,-2,0),(1,2,0),(-1,2,0)],[(0,1,2,3)],uvs=[(0,0),(1,0),(1,1),(0,1)])"
+        for op, up in [("plane(2,4,t=0)", 1), ("plane(2,4,t=0) | flip()", -1), (script, 1)]:
+            mesh, = self.export(op).get("Geometry", "Mesh")
+            vertices, ids = mesh.value("Vertices"), mesh.value("PolygonVertexIndex")
+            self.assertEqual((len(vertices), len(ids)), (12, 6))
+            uv, normals = mesh["LayerElementUV"].value("UV"), mesh["LayerElementNormal"].value("Normals")
+            for i, index in enumerate(ids):
+                j = 3 * (index if index >= 0 else ~index)
+                x, y, z = vertices[j:j+3]
+                self.assertEqual((z, uv[2*i:2*i+2], normals[3*i:3*i+3]), (0, (0.5+x/200, 0.5+y/400), (0, 0, up)))
+
     def test_obj_uv_and_material(self):
         (self.folder / "uv.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt .1 .2\nvt .3 .4\nvt .5 .6\nf 1/1 2/2 3/3\n")
         doc = self.export('tri=load("uv.obj") | mat("gold",roughness=0.25,metallic=0.7,alpha=0.4)')
@@ -255,6 +269,20 @@ render(frames=4, fps=4, size=(480,480))'''
         self.assertEqual({link[3] for link in doc.links if link[0] == "OP"},
                          {"DiffuseColor", "ShininessExponent", "Bump"})
         self.assertFalse(self.export('bad=box(1) | mat(texture="missing.png")\n' + BOX).get("Texture"))
+
+    def test_pictures_of_a_loaded_model(self):
+        m = test_textures.Model()
+        hole = test_textures.png(4, 4, lambda x, y: (200, 40, 20, 255 * (x > 1)))
+        orm = test_textures.png(4, 4, lambda x, y: (1, 60, 200), kind=2)
+        mat = {"pbrMetallicRoughness": {"baseColorTexture": m.picture(hole), "metallicRoughnessTexture": m.picture(orm)}, "alphaMode": "MASK",
+               "emissiveTexture": m.picture(test_textures.QUAD), "emissiveFactor": [1, 1, 1]}
+        (self.folder / "m.glb").write_bytes(m.square(mat).glb())
+        doc = self.export('p = load("m.glb")\n')
+        pics = [test_textures.unpng(v.value("Content")) for v in doc.get("Video")]
+        self.assertEqual(sorted(p[2] for p in pics), [3, 3, 4])
+        self.assertEqual([[c[3] for c in p[3][0]] for p in pics if p[2] == 4], [[0, 0, 255, 255]])
+        self.assertIn((60, 60, 60), {p[3][0][0] for p in pics})
+        self.assertEqual(sorted(link[3] for link in doc.links if link[0] == "OP"), ["DiffuseColor", "EmissiveColor", "ShininessExponent", "TransparencyFactor"])
 
     def test_triangulated_face_centre_follows_the_shape(self):
         # A polygon with two collinear edges needs an extra point in Bob's

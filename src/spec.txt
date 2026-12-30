@@ -12,7 +12,7 @@ Ops: add(b,at=) cut(b,at=) intersect(b) (or a+b a-b a*b) mirror(x|y|z) (keeps th
  bevel(vertical|horizontal|top_rim|bottom_rim|outer_rim|rim|convex|all,w,segs=1) (segs=1 chamfers) fillet(same,segs=4)
  shell(t,open_top=true) offset(t) subsurf(levels) smooth(angle=35) flat() units("mm") del("name")
  2D: extrude2d(rect2d(60,40) | fillet2d(6) | cut2d(circle2d(5)), 0,5)
- More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert
+ More, each explained by bob spec NAME: slot2d regpoly2d offset2d union2d chamfer2d solidify gear thread text3d loft sheet mesh bezier nurbs deform inst group pivot join inset bisect remesh decimate unwrap smooth_add smooth_cut terrain volume bbox section clearance print assert drop
 Look: mat("preset"|color=(r,g,b),metallic=,roughness=), presets:
  steel brushed_steel chrome aluminum gold brass copper glass water plastic rubber ceramic wood walnut marble concrete fabric neon leather skin brick clay leaf; colours in names count: red_plastic
  light("area"|"point"|"spot"|"sun",at=,look=|dir=,power=W,size=) camera(at,look,fov=40) render(size=(w,h),spp=32)
@@ -36,8 +36,8 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
  shader=checker|noise|marble|wood|gradient|brick|voronoi|wave|stripes|alpine|windows|ripple, color2=, scale= (without it, set by the size of the part), bump= (ripple: water streaks, bump=8)
  mat("water"): ior 1.33, color= is what 1 m of it lets through (depth=m); add shader="ripple", scale=3, bump=8 for waves; sink it into its basin so no faces coincide
  clearcoat_tex= replaces clearcoat with boxed linear luminance (0..1, not in GLB)
- texture="f.hdr"|"f.png", rough_tex=, bump_tex=, tscale=tile m: photo maps boxed on in world space (tools/totex.py makes them); color= tints, emissive= lights the picture (signs, screens)
-  An OBJ with UVs has them on by its UVs, and in the GLB, also normal_tex= (OpenGL, bump= strength); tscale= or uv=false boxes them on. PNG colour is sRGB, the rest linear
+ texture="f.hdr"|"f.png"|"f.jpg" (its alpha cuts holes), rough_tex=, bump_tex=, tscale=tile m: photo maps boxed on in world space (tools/totex.py makes them); color= tints, emissive= lights the picture (signs, screens)
+  A part with UVs (loaded, unwrap(), t=0) has them on by those, and in the GLB, also normal_tex= (OpenGL, bump= strength); tscale= or uv=false boxes them on. PNG and JPEG colour is sRGB, the rest linear
  round=m: edges shade as if rounded by m (render(round=) for all); by default a little, 0: sharp
  wear=0..1 smudges (presets are a little uneven and fabric is woven; wear=0: spotless); dirt=0..1 grime in crevices; aniso=0..1 brushed metal, brush=spun|sunburst grooves round|out from the vertical axis; rough_var=0..1 uneven gloss; edge=(r,g,b) metal grazing tint; plank=m wood boards m wide; vary=0..1 how much copies and alike pieces of a join differ (3 or more; 0: not)
  subsurface=0..1, sss_radius=m|(r,g,b), sss_color=: light scatters inside (wax; skin, ceramic and marble have it)
@@ -53,11 +53,11 @@ light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend
  a sun shines along dir=, power=3; others need 10 W at 0.5 m, 40 at 1 m, 1000 at 5 m; keep them outside solids
 world(top=, horizon=, bottom=, color=, strength=, sun=(x,y,z), sun_strength=, sun_color=, sun_size=deg, fog=density, fog_color=, fog_height=m, glow=(r,g,b), glow_height=0.12)
  sun= points toward the sun (low z: sunset); glow= is city light near the horizon
- world(physical=haze 1..10, sun=(x,y,z)): physical sky (day, sunset, twilight); with fog=, fog_height= blue aerial haze
-snow(amount=1, size=1, wind=(x,y,z) in m/s or a number along x, gust=0..1, fog=density, drift=) falling snow in real sizes, lit by the scene, streaked by the shutter and out of focus where the lens is; 3 is a blizzard. drift= is how much blows along the ground (z=0)
-rain(amount=1, size=1, wind=, gust=, fog=, wet=0..1) also wets what faces up, with puddles. Snow that lies on things is yours to make: mat("snow", color=(0.9,0.92,0.95), subsurface=0.4, sss_radius=0.02)
-fog(density=0.02, height=m): fog that lamps, sun and glowing parts light, with halos and beams; 0.02 hides what is 200 m off. wind((x,y,z), gust=0.4): the wind for snow, rain, fog and fur. Render on the CPU
- world(hdri="f.hdr", rotation=deg, strength=): light and backdrop from an equirectangular .hdr
+ world(physical=haze 1..10, sun=(x,y,z)): sky by day, sunset or twilight; with fog=, fog_height= blue aerial haze
+snow(amount=1, size=1, wind=(x,y,z) in m/s or a number along x, gust=0..1, fog=density, drift=) snow in real sizes, lit by the scene, streaked by the shutter and out of focus where the lens is; 3 is a blizzard. drift= is how much blows along the ground (z=0)
+rain(amount=1, size=1, wind=, gust=, fog=, wet=0..1) also wets what faces up, with puddles. Lying snow is yours to make: mat("snow", color=(0.9,0.92,0.95), subsurface=0.4, sss_radius=0.02)
+fog(density=0.02, height=m): lit by lamps, sun and glowing parts, with halos and beams; 0.02 hides what is 200 m off. wind((x,y,z), gust=0.4): the wind for snow, rain, fog and fur. Render on the CPU
+ world(hdri="f.hdr", rotation=deg, strength=): light and backdrop, equirectangular
 render(size=(w,h), spp=32, bounces=6 (12 with glass or water), denoise=true, exposure=0, ground=true, view=iso|front|back|left|right|top, tonemap=aces|filmic|agx|none, studio=false, clamp=10, bloom=auto|0..1, round=m, lens=0..1, transparent=false, fast=false, seed=, threads=)
  Without exposure=, a far too bright picture is darkened. lens: vignetting, fringes, grain. transparent: RGBA PNG without ground or sky (sky still lights). ground(color=, roughness=, shader=...) is under the lowest part; ground=false if things hang
 photo(as render()): a photograph: the lens is focused on what look= is at (camera(aperture=0): all sharp), film tones, grain, spp=96, and by default a room lit by a window on the left instead of the studio
@@ -67,10 +67,13 @@ render(frames=1, fps=30, shutter=0) reruns the script per frame with t (seconds)
  e.g. rot(0,0,90*t), camera((4*cos(t),4*sin(t),2),(0,0,0)), power=lerp(20,80,ease(t)); shutter=0.5 blurs over half of each frame's time what follows t
 keys(t,[(0,v0),(0.5,v1),(2,v2,"in")],ease="smooth",loop=false|true|"pingpong"): the value at time t: numbers, tuples, hex colours or poses; a third item is the easing into that key
  easings: smooth linear hold in out bounce spring; ease(x,"smooth") eases 0..1; lerp(a,b,x) takes the same values
-part | follow(path,u,bank=0): puts a part (or pose) made at the origin facing -y at u (0..1) of a smooth curve through the points, heading along it; bank=m/s leans into turns
+part | follow(path,u,bank=0): a part (or pose) made at the origin facing -y at u (0..1) of a smooth curve through the points, heading along it; bank=m/s leans into turns
  follow(path,u) alone gives [point, turn, length]: camera(follow(path,u)[0], target); a path that ends at its first point goes round
+drop(parts, speed=(x,y,z) in m/s, spin=(rx,ry,rz) per s, bounce=0.2, friction=0.5, density=1000|mass=kg, gravity=9.81): these fall, hit, stack and roll, all others stand still. A still shows them at rest, a film from t=0
+ parts: names, variables or a list; "brick" is all copies of inst(part,name="brick",at=[...]). A line for each kind; or ball = sphere(1) | drop()
+ the ground is at 0 or, if that is lower, under all parts or at floor=z. A bowl that stands holds things, one that falls is closed on top
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video (ffmpeg -i f.y4m f.mp4)
---out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ and 3MF have frame 0
+--out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first
 Example:
  render(frames=72, fps=24, shutter=0.5)
@@ -86,11 +89,11 @@ skeleton("biped"|"bird"|"quadruped",size=1): bones for a body that faces -y with
  (0,30,0) lowers arm_l or wing_l and raises arm_r or wing_r
  NAME=(x,y,z) moves a joint to fit your body, an _l one also its _r; add=[(name,head,tail,parent),...] adds bones
 skeleton([(name,head,tail,parent),...]): your own, parents first; the first has parent 0; head 0 is the parent's tail; x_l also makes x_r
-pose(rig,NAME=turn,...,move=(x,y,z)): a turn is degrees toward the front (up, for bones that point to the front or back) or (rx,ry,rz) as in rot(), about the joint; the bones after it follow
+pose(rig,NAME=turn,...,move=(x,y,z)): a turn is degrees toward the front (up, for bones that point to the front or back) or (rx,ry,rz) as in rot(), about the joint; those after it follow
  pose(rig,[("arm_l",30),...]) takes names as text; poses add up
 reach(pose,"foot_l",(x,y,z),bend=(0,-1,0),turn=(rx,ry,rz)): bends the two bones above to put that joint at the point, the knee toward bend=; turn= holds the foot at that angle. Feet placed so do not slide
 cycle(rig,"walk",n,style=1): the pose after n cycles; without n, as fast as life. biped and quadruped: walk run idle; biped, n 0..1: jump turn wave attack; bird: flap glide. style= is how large the moves are, stride=m the ground a cycle covers
- It stays on the spot; path=[points] walks along them with planted feet, travel=true goes straight on
+ On the spot; path=[points] walks along them with planted feet, travel=true goes straight on
  mix it: pose(cycle(...),head=(0,0,20)), keys(t,[(0,walk),(1,run)]) between two poses
 clips("idle","walk","jump",spin=1.5), first in the script, for games: --out f.glb has these clips by name, each from t=0 with its name in `clip`; own ones need their seconds
  p = cycle(rig,clip) if clip!="spin" else pose(rig,hips=(0,0,240*t)). All repeat but jump turn wave attack and once=["spin"]; Godot repeats names that end in _loop
@@ -118,32 +121,34 @@ Example (waves):
 2D sketches, for extrude2d(sketch,z0,z1), are lists [(x,y),...], or lists of such loops (one in another is a hole, one in that solid):
  rect2d(w,h,at=(x,y),r=0,segs=8) circle2d(r,at=,segs=32) ellipse2d(rx,ry,at=) slot2d(length,width,at=) regpoly2d(n,r,at=,rot=0)
  sketch | fillet2d(r,segs=6) | chamfer2d(d) | offset2d(d,join=miter|round) (below 0 inward; every loop by itself, so d above 0 widens holes too) | union2d(b) | cut2d(b) | intersect2d(b)
-loft([(z,[(x,y),...]),...],segs=24,t=0,align=true): sections sorted by z, point counts may differ; t>0 is an open wall
+loft([(z,[(x,y),...]),...],segs=24,t=0,align=true): sorted by z, point counts may differ; t>0 is an open wall
 loft([[(x,y,z),...],...],closed=false): skins 3D sections of one point count in order (a one-point section is a tip)
-sheet(rows=[[(x,y,z),...],...],t=0.02,wrap_u=false): a grid of points thickened t (cloth, leaf); wrap_u (or closed) joins each row's ends
-sweep(profile2d,path3d,scale_end=1|scale=[...]|scales=[...],twist=deg,closed=false,cap=flat|round|round_tip,up=(x,y,z)): profile x along d x Z, y along d x x, or y kept to the side of up=; scale, twist act at path points: give a dense path; a scale of 0 at an end is a point; a closed path needs at least 3 distinct points and cannot double back
-gear(teeth,module=1,h=1,pressure_angle=20,bore=0): involute spur gear centred on z=0, tooth 0 on +x; two mesh at module*(z1+z2)/2, the second (z2 even) turned 180/z2
- bore gives a 32-sided hole; it must not touch or cross the tooth-root outline
+sheet(rows=[[(x,y,z),...],...],t=0.02,wrap_u=false): a grid of points, t thick (cloth, leaf); wrap_u (or closed) joins each row's ends
+ t=0, as in plane(sx,sy,t=0): one layer, seen from both sides, with UVs 0 to 1 along a row and over the rows (a leaf card for texture=), WT=NO; cuts and shell need solids
+mesh([(x,y,z),...],[(0,1,2,3),...],uvs=[(u,v),...]): polygons of 3 or more vertices by number from 0, counter-clockwise from outside, and a (u,v) for each vertex. flip() turns faces over
+sweep(profile2d,path3d,scale_end=1|scale=[...]|scales=[...],twist=deg,closed=false,cap=flat|round|round_tip,up=(x,y,z)): profile x along d x Z, y along d x x, or y kept to the side of up=; scale, twist act at path points: give a dense path; a scale of 0 at an end is a point; a closed path: 3 or more distinct points, not doubling back
+gear(teeth,module=1,h=1,pressure_angle=20,bore=0): involute spur gear, centred on z=0, tooth 0 on +x; two mesh at module*(z1+z2)/2, the second (z2 even) turned 180/z2
+ bore gives a 32-sided hole, clear of the tooth-root outline
 thread(r_minor,r_major=1.15*r_minor,pitch=0.3*r_minor,turns=4,segs=28): screw thread from z=0 to pitch*turns; on a bolt: align_z0(z) it a little into the head, then add(); a nut or lid that fits: cut(rod_and_thread | offset(0.3)), in mm
 text3d("TEXT",size=0.5,depth=0.1,lang=en): block letters A-Z 0-9 -._:&!?',/+() and Turkish ones, centred in x and y, on z=0; lang=tr draws i with its dot
-load("file.stl|.obj|.glb|.gltf|.3mf|.ply|.off",yup=,part="name"): import a mesh (alias import; yup turns Y-up into Z-up, which GLB does itself), all of the file or one part of it; as a statement, load(f,parts=true) adds every part under its name
-resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, evenly spaced by point index; smooth (0 to 1) relaxes corners first
+load("file.stl|.obj|.glb|.gltf|.3mf|.ply|.off",yup=,part="name"): a mesh (alias import; yup turns Y-up into Z-up, which GLB does itself), all of the file or one part; as a statement, load(f,parts=true) adds every part by its name. GLB brings its PNG and JPEG pictures: with several materials by parts=true
+resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, even by point index; smooth (0 to 1) relaxes corners first
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
-nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): a curve from the first point to the last, pulled toward the others, harder by a larger weight
+nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): from the first point to the last, pulled toward the others, harder by a larger weight
 inst(part,at=[...],rot=,scale=,name=): copies as parts name_0 name_1 ... (name: the part's)
 group("a/b",["part",...],pivot=(x,y,z)): GLB parent nodes a > b over the parts (a name takes its inst copies); pivot= is the node origin (hinge, joint)
 pivot("origin"|"center"|"base"|(x,y,z)): the part's node origin in a GLB; pivot("base") as a statement: the default of all parts
-inset(top|bottom|sides|left|right|front|back|all,amt,depth=0) borders each selected face (depth above 0 raises it)
-bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side opposite the normal; offset is signed distance
-remesh(voxel_size=0) rebuilds a quad surface (0: bbox diagonal / 28)
+inset(top|bottom|sides|left|right|front|back|all,amt,depth=0) borders each such face (depth above 0 raises it)
+bisect(normal=(0,0,1),offset=0,clear_inner=false) keeps the side behind the normal; offset is signed
+remesh(voxel_size=0) a new quad surface (0: bbox diagonal / 28)
 smooth_add(b,r,voxel_size=0,at=) smooth_cut smooth_intersect (sadd scut sintersect): a round of about r where they meet, as one fine mesh; what is thinner than a voxel is lost; voxel_size here and in remesh is at least 1/128 of the longest side
-unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents and decal_anchor are left out with a warning
+unwrap(angle=45,margin=0.01): UVs for texture=: cut where it turns more than angle, laid flat and packed into the unit square, margin apart; in the GLB. Last, after cuts and bevels. vcolor, tangents, decal_anchor: left out with a warning
 decimate(ratio|faces=N): fewer triangles (without either up to half, as far as the shape stays), bind() weights stay
-join(part,[parts],...): one part of meshes as they are, no boolean: fast for many overlapping pieces (branches)
-tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere and torus take rings=
+join(part,[parts],...): one part of all as they are, no boolean: fast for many overlapping pieces (branches)
+tube(...,segs=12,cap=,scales=) arc_tube(...,segs=24): ring segments; sphere, torus: rings=
 deform(bend|twist|taper,axis=z,angle=45) (taper: factor=0.5) deform(curve,path=[(x,y,z),...],axis=z) deform(lattice,corners=[8 absolute pts in (x,y,z) bit order]); subdivs= refines (not lattice)
 deform(shear,axis=z,dir=x|-x|...,angle=|factor=0.5) deform(noise,amount=0.2,scale=1,seed=0,octaves=4,subdivs=0); noise(x,y,z,seed=0) is a number from 0 to 1
-scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; repair(weld_tol=0,fill_holes=true,fix_winding=true) closes and tidies a loaded mesh
+scatter(part,count,seed=0,faces=all|top|...): places on its surface, for at=; repair(weld_tol=0,fill_holes=true,fix_winding=true) mends a loaded mesh
 solidify(t,offset=-1,open_top=false) subsurf(levels,crease=0|deg|true (20)); bevel(vertical) rounds a prism's inner corners too
 Sculta names work too: cube cylinder uvsphere tube_cyl lathe prism ngon helix text translate rotate chamfer hollow subdivide union subtract difference material instance remove unit rad lamp sky settings, radius= segments= width=...
 @cli
@@ -151,23 +156,23 @@ bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg]
 bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant "a=1;b=2"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg
  --json: {"ok","elapsed_ms","parts":{name:{faces,watertight,volume,bbox_min,bbox_max}}} to 4 digits; a part adds components if not 1, genus if not 0,
   material if set, boundary_edges, non_manifold_edges, open_at if leaky; then lights, warnings, log, written, render if any. Error: {"ok":false,"error":"line L col C: ..."}
- inspect reads what load() does; --json returns exact diagnostics of each part; on error it returns {"ok":false,"error":...} and exits 1.
- volume(p) and bbox(p) return numbers; section(part,z), clearance(a,b), print(...) write to "log"
- assert <expr>[, "message"] stops the script unless it holds: assert clearance(a,b) >= 0.2 (below 0: they share room), grounded(p,z=0) connected(p) size_x(p) size_y size_z volume(p) section_loops(p,z) section_area(p,z)
+ inspect reads what load() does; --json: exact numbers. An error exits 1
+ volume(p), bbox(p) give numbers; section(part,z), clearance(a,b), print(...) write to "log"
+ assert <expr>[, "message"] stops unless it holds: assert clearance(a,b) >= 0.2 (below 0: they share room), grounded(p,z=0) connected(p) size_x(p) size_y size_z volume(p) section_loops(p,z) section_area(p,z)
   swing_clear(a,b,origin=,axis=z,deg=90,steps=24) slide_clear(a,b,dir=x,dist=1): the least gap while a moves, 0 if it hits b
  Without --json: a line per part (WT=NO leaks: NM, B count bad edges, open_at is one); 3 or more numbered parts with the same checks are one line, leaf_0..93, with the box of all (sizes vary: not mere copies). -q: only errors and the warnings of the script
  --full: every field (verts tris surface_area eval_ms), exact. --out writes the last part or all bound to a skeleton, --scene all (GLB keeps lights, camera). --preview: 400 px, 8 spp
- --merge: --scene, but a GLB is one mesh with one material, colours in a small picture (for games). A warning names parts it has to leave apart
- convert reads what load() does and takes the other options too. --from: the unit of the numbers in IN (else what a 3MF says, m for GLB, mm); --to: scales them to this unit
+ --merge: --scene, but a GLB is one mesh of one material, its colours a small picture (for games). A warning names the rest
+ convert reads what load() does and takes the other options. --from: the unit of the numbers in IN (else what a 3MF says, m for GLB, mm); --to: scales them to this unit
  3MF, STEP, AMF: watertight parts only, in mm (from units()), each with its name and colour. STEP has plane faces, no cylinders
- SVG (--draw f.svg): a drawing, 120 mm for the longest side: front (from -y), right and top view with hidden lines and sizes
- GLB: in metres (from units()). USDZ, USDA, DAE, X3D, WRL: also in metres, Y up, with names and plain materials; no textures, lights or clips. PLY, OFF, OBJ, STL: the numbers as they are
+ SVG (--draw f.svg): front (from -y), right and top view, the longest side 120 mm, with hidden lines and sizes
+ GLB: in metres (from units()). USDZ, USDA, DAE, X3D, WRL: also metres, Y up, names and plain materials; no textures, lights or clips. PLY, OFF, OBJ, STL: the numbers as they are
  --no-strict builds a self-crossing extrude2d/revolve outline with a warning instead of an error
- --help prints this usage (also for eval and render); version and --version also print https://github.com/Bndrwe/bob
+ --help prints this (also for eval and render), version or --version https://github.com/Bndrwe/bob
  --set w=2 (or "w=2;top=\"steel\""): the value, any expression, replaces the script's first top-level w = ...; an unknown name is an error
- --format TYPE selects the type written by --out regardless of its suffix, such as model.glb.tmp; batch runs use --ext instead
+ --format TYPE: the type of --out whatever its suffix (model.glb.tmp); batch runs use --ext
  --visibility (with --json): adds "visibility":{"width":W,"height":H,"parts":{name:{"visible_pixels":N,"visible_bbox_px":[l,t,r,b]|null}}}
-  one ray per pixel centre through the scene camera and size; first surface hit counts, glass too, ground can hide but is not a part
- Batch: several scripts, --out-dir, --ext or --variant run each script (and each variant: the --variant sets on top of --set) in one process,
-  writing DIR/<stem>.<ext> (DIR/<stem>_<k>.<ext> for variant k; DIR must exist; --ext defaults to glb) and one --json line each with
-  "script" (and "set") first, in order. A script whose files an earlier one of the batch wrote fails. A failing one does not stop the rest; any failing exits 1. Outputs match single runs byte for byte
+  by a ray per pixel centre of the scene's camera and size: the first surface counts, glass too; ground hides but is no part
+ Batch: several scripts, --out-dir, --ext or --variant run each script (and each variant, its sets on top of --set) in one process,
+  writing DIR/<stem>.<ext> (DIR/<stem>_<k>.<ext> for variant k; DIR must exist; --ext defaults to glb) and a --json line each with
+  "script" (and "set") first, in order. One whose files an earlier one wrote fails. The rest still run; any failing exits 1. Files are byte for byte those of single runs

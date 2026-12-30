@@ -75,29 +75,37 @@ def host(work):
     shutil.copy(HERE / "host.rs", work)
     edit(work / "main.rs", ("mod kernel;", "mod kernel;\nmod host;"), ("    cli::run();", "    host::start(cli::run);"))
     edit(work / "cli.rs",
-         ("String::from_utf8(b)", "crate::host::text(b)"),
+         ("crate::kernel::text(&b).map(|s| st(s)).ok_or_else(", "crate::host::text(b).ok().ok_or_else("),
          ("""match std::thread::available_parallelism() {
         Ok(n) => n.get(),
         Err(_) => 4,
     }""", "crate::host::cores()"))
-    edit(work / "render.rs", ("spawn_scoped(scope, move || f())", "spawn_scoped(scope, move || {\n                crate::host::place();\n                f()\n            })"))
+    edit(work / "render.rs", ("spawn_scoped(scope, move || while f(next.fetch_add(1, Ordering::Relaxed)) {})", "spawn_scoped(scope, move || {\n                crate::host::place();\n                while f(next.fetch_add(1, Ordering::Relaxed)) {}\n            })"))
 
 
 def words(work):
     """The system's own words for its errors: those in text.rs are Linux's, by Linux's numbers."""
-    edit(work / "text.rs", ("""Some(code) => put!(*out, errno_text(code), " (os error ", code, ')'),""", "Some(_) => out.push_str(&e.to_string()),"))
+    edit(work / "text.rs", ("""Some(code) => put!(*out, errno_text(code), t!(" (os error "), code, ')'),""", "Some(_) => out.push_str(&e.to_string()),"))
 
 
 def windows(work):
     """Folders of Windows end in a backslash as well, and patterns such as *.pipe are left to the program."""
     edit(work / "cli.rs",
          ("after(path, b'/')", "path.split(['/', '\\\\']).last().unwrap_or(\"\")"),
-         ("for a in std::env::args() {", "for a in crate::host::args() {"),
-         # Two spellings of a file that is there: its full path has the one on the disk.
-         (PLACE, """    let full = std::fs::canonicalize(path).ok();
+         ("let mut all = std::env::args();", "let all = crate::host::args();"),
+         # Hard links share a volume and file ID; fall back to the canonical path when FileIdInfo is unavailable.
+         (PLACE + "    let name = if there { &stat[..if all { stat.len() } else { 16 }] } else { path.as_bytes() };",
+          """    let stat = crate::host::file_id(path);
+    let full = if stat.is_none() { std::fs::canonicalize(path).ok() } else { None };
     let path = full.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
-    let (there, stat) = (false, [0u8; 16]);
-"""),
+    let name = match &stat { Some(id) => &id[..], None => path.as_bytes() };
+    // Input cache keys include a version. Output aliases depend only on identity.
+    let version;
+    let name = if let Some(m) = all.then(|| std::fs::metadata(path).ok()).flatten() {
+        use std::os::windows::fs::MetadataExt;
+        version = [name, &m.len().to_ne_bytes(), &m.last_write_time().to_ne_bytes()].concat();
+        version.as_slice()
+    } else { name };"""),
          ('memory("/proc/meminfo", "MemAvailable:")', "crate::host::memory().0"),
          ('memory("/proc/self/status", "VmHWM:")', "crate::host::memory().1"))
 

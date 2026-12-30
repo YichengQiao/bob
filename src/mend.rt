@@ -49,13 +49,13 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
     let (lo, hi) = m.bbox();
     let tol = fmax(tol, lo.to(hi) * 1e-9);
     weld(m, tol);
-    // Two faces of the same points have the same sum.
+    // Two faces of the same points have the same sum; `!`, as hash32(0) = 0 would leave point 0 out.
     let mut keys = Vec::new();
     for f in &m.faces {
         let mut k = 0u64;
         for v in f {
             calm();
-            k = k.wrapping_add(u64::from(hash32(*v)).wrapping_mul(0x9E37_79B9_7F4A_7C15 ^ u64::from(*v)));
+            k = k.wrapping_add(u64::from(hash32(!*v)).wrapping_mul(0x9E37_79B9_7F4A_7C15 ^ u64::from(*v)));
         }
         keys.put(k);
     }
@@ -138,6 +138,7 @@ pub fn repair(m: &mut Mesh, tol: Real, fill: bool, wind: bool) {
     if wind {
         m.orient();
     }
+    free!(near);
 }
 
 /// Moves each point of m along its normal by up to `by`, as fractal noise with features of about
@@ -158,7 +159,7 @@ pub fn roughen(m: BoxMesh, by: Real, scale: Real, seed: Real, octaves: usize, n:
     for f in &o.faces {
         let d = o.face_normal(f);
         for v in f {
-            let c = normals.at_mut(*v as usize);
+            let c = normals.far_mut(*v as usize);
             *c = c.add_far(&d);
         }
     }

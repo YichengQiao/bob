@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pack src/lines.txt, src/anim.txt, the messages in the sources (`m!("...")`), src/spec.txt and src/files.txt into
-src/packed.rt, which Bob unpacks when it needs them.
+src/packed.rt, which Bob unpacks when it needs them. The pieces (`t!` and `p!`) go there too, as they are,
+since each on its own would take 16 bytes or more.
 
 Run it after each change to a text or a message. Zopfli makes the data about 450 bytes shorter: with its program on
 the PATH it is used, else zlib. With --check it only says whether src/packed.rt has the present texts.
@@ -10,15 +11,56 @@ import pathlib, re, shutil, subprocess, sys, tempfile, zlib
 SRC = pathlib.Path(__file__).resolve().parents[2] / "src"
 
 
-def messages():
-    """The text of every `m!("...")` in the sources, in their order; one that is in another is not there twice."""
+def written(macros):
+    """The text of every `NAME!("...")` in the sources for these names, in their order, each once."""
     found = []
-    for path in sorted(SRC.glob("*.rt")):
+    for path in sorted(SRC.rglob("*.rt")):
         code = "\n".join(l for l in path.read_text().split("\n") if not l.lstrip().startswith("//"))
-        for text in re.findall(r'\bm!\("((?:[^"\\]|\\.)*)"\)', code):
-            found.append(re.sub(r"\\(.)", lambda m: {"n": "\n"}.get(m[1], m[1]), text))
-    found = list(dict.fromkeys(found))
-    return "".join(a for a in found if not any(a in b for b in found if b != a))
+        for text in re.findall(r'\b[%s]!\("((?:[^"\\]|\\.)*)"\)' % macros, code):
+            found.append(re.sub(r"\\(?:u\{(\w+)\}|(.))", lambda m: chr(int(m[1], 16)) if m[1] else {"n": "\n", "t": "\t"}.get(m[2], m[2]), text))
+    return list(dict.fromkeys(found))
+
+
+def outer(found):
+    """Those that are in no other."""
+    return [a for a in found if not any(a in b for b in found if b != a)]
+
+
+def messages():
+    return "".join(outer(written("m")))
+
+
+def squeezed(text):
+    """`text` as `text::squeeze` makes it, a character for each byte."""
+    table = re.search(r'const PAIRS: &\[u8; 256\] = b"(.*)";', (SRC / "text.rt").read_text())[1]
+    table = re.sub(r"\\x(..)", lambda m: chr(int(m[1], 16)), table)
+    for k in range(128):
+        text = text.replace(table[2 * k : 2 * k + 2], chr(128 + k))
+    return text
+
+
+def pool(found):
+    """A text that holds all of `found`, with the end of one as the start of the next where that goes."""
+    found = outer(found)
+    while len(found) > 1:
+        n, i, k = 0, 0, 1
+        for a in range(len(found)):
+            for b in range(len(found)):
+                if a != b:
+                    m = min(len(found[a]), len(found[b])) - 1
+                    while m > n and not found[a].endswith(found[b][:m]):
+                        m -= 1
+                    if m > n:
+                        n, i, k = m, a, b
+        if n == 0:
+            return "".join(found)
+        both = found[i] + found[k][n:]
+        found = [both if j == i else t for j, t in enumerate(found) if j != k]
+    return "".join(found)
+
+
+def literal(text):
+    return "".join({"\\": "\\\\", '"': '\\"', "\n": "\\n"}.get(c, c if 32 <= ord(c) < 127 else "\\x%02x" % ord(c)) for c in text)
 
 
 def texts():
@@ -40,7 +82,6 @@ def deflate(data):
 def module(all_texts, data):
     starts = [len("".join(all_texts[:i])) for i in range(len(all_texts) + 1)]
     lit = "".join("\\x%02x" % b for b in data)
-    plain = messages().replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
     return f'''// Made by tools/text/pack.py from lines.txt, anim.txt, spec.txt, files.txt and the messages. Change those, not this.
 
 /// Where each text starts, the lines, the motions, the messages, the language and the file patterns, and where the last one ends.
@@ -50,7 +91,13 @@ pub const STARTS: [u16; {len(starts)}] = {starts};
 pub const DATA: &[u8] = b"\\0\\0{lit}";
 
 /// The messages as they are, for `m!`, which looks up where each one is when Bob is built. This is not in the program.
-pub const MESSAGES: &str = "{plain}";
+pub const MESSAGES: &str = "{literal(messages())}";
+
+/// The texts of `p!`, which share what is the same at their ends.
+pub const POOL: &str = "{literal(pool(written("p")))}";
+
+/// The texts of `t!`, with their pairs replaced.
+pub const TIGHT: &[u8] = b"{literal(pool([squeezed(t) for t in written("t")]))}";
 '''
 
 

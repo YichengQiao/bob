@@ -1,0 +1,13 @@
+# Dominoes in a ring: a little ball starts them.
+render(frames=120, fps=30)
+_tile = box(0.012,0.05,0.1) | bevel(all,0.002)
+def ring(n, i) = 12*i + 6*n
+def set(n) = [(0.5*cos(radians(ring(n,i))), 0.5*sin(radians(ring(n,i))), 0.05) for i in range(26)]
+_blue = _tile | mat("plastic", color="#2255cc")
+_yellow = _tile | mat("plastic", color="#e8b020")
+inst(_blue, name="blue", at=set(0), rot=[(0,0,ring(0,i)+90) for i in range(26)])
+inst(_yellow, name="yellow", at=set(1), rot=[(0,0,ring(1,i)+90) for i in range(26)])
+ball = sphere(0.02, at=(0.5,-0.12,0.09)) | mat("steel")
+drop(["blue","yellow"])
+drop(ball, density=7800, speed=(0,1.2,0))
+camera((0.8,-1.0,0.9), (0,0.03,0), fov=36)

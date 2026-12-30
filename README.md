@@ -15,9 +15,9 @@
 line](#how-to-use-it). If you want to support future work on Bob,
 [buy me a coffee](https://buymeacoffee.com/bndrw88). Setup and capability questions: [FAQ](docs/FAQ.md).
 
-- **Small:** one static binary of 1,249,792 bytes, no dependencies.
-- **Fast:** on Bob's 31-part benchmark set, up to 654x faster than Blender (249x on average) and
-  up to 2.9x faster than Sculta 0.5.1 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
+- **Small:** one static binary of 1,232,658 bytes, no dependencies.
+- **Fast:** on Bob's 31-part benchmark set, up to 629x faster than Blender (252x on average) and
+  up to 2.8x faster than Sculta 0.6.0 (1.9x on average) ([numbers and limits](#benchmarks)). Long scripts
   stay fast: a plate with 160 cuts, one after another, builds in about 0.05 s.
 - **Photoreal:** a CPU path tracer with HDRI and physical skies, real metals, glass, subsurface
   scattering, photo textures, depth of field and lens effects. One line, `photo()`, puts the subject
@@ -27,6 +27,8 @@ line](#how-to-use-it). If you want to support future work on Bob,
 - **Fur, weather and buildings:** `fur()` grows hair, grass or plush on any part, `snow()`, `rain()`,
   `fog()` and `wind()` fill the air, and
   `mat("windows")` puts lit rooms behind the glass of a whole street of houses.
+- **Things that fall:** `drop("brick")` and a wall of bricks comes down. Bob works out every hit, bounce and roll,
+  so nobody animates it by hand.
 - **Moving characters:** skeletons, walk cycles, hair and straps that swing, and GLB files with
   named clips for game engines.
 - **Made for agents:** the core language fits on one screen (`bob spec`, about 1,200 tokens), the
@@ -126,7 +128,7 @@ and needs only the card's driver, or on Linux with an AMD card ROCm's HIP librar
 ([Windows](tools/gpu/README.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.3.3/bob-gpu-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-gpu https://github.com/bndrwe/bob/releases/download/v1.4/bob-gpu-linux-x86_64
 chmod +x ~/.local/bin/bob-gpu
 bob-gpu devices                             # the cards that it can use
 bob-gpu render --out house.png house.pipe
@@ -140,7 +142,7 @@ For FBX files with rigs, clips and blend shapes there is `bob-fbx`, a program of
 ([Windows and macOS](docs/FBX.md)):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.3.3/bob-fbx-linux-x86_64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/bndrwe/bob/releases/download/v1.4/bob-fbx-linux-x86_64
 chmod +x ~/.local/bin/bob-fbx
 bob-fbx eval --scene --out scene.fbx scene.pipe
 ```
@@ -210,7 +212,7 @@ More scenes are in [examples/](examples).
   porcelain, marble and wax. Water and rough glass conserve energy, let sunlight reach the floor
   beneath them and show ripples. Procedural shaders
   (wood and floor planks, marble, brick, noise, voronoi, water ripples, wear and dirt, and more)
-  and photo textures, HDR or PNG: colour, roughness, normal and bump maps on a loaded OBJ by its own
+  and photo textures, HDR, PNG or JPEG: colour, roughness, normal and bump maps on a loaded OBJ by its own
   UVs, through cuts, joins and poses and into the GLB, or boxed onto any mesh with none
   (`tools/totex.py` converts photos).
 - **Sketches and blends:** flat shapes with rounded corners, holes and offsets (`rect2d`, `circle2d`, `fillet2d`,
@@ -241,6 +243,11 @@ More scenes are in [examples/](examples).
   backdrop, while the sky still lights the model. There are GPU builds: [bob-gpu](tools/gpu/README.md), a
   separate download for NVIDIA and AMD cards on Linux and Windows (AMD is experimental). Also experimental: [Metal](tools/metal/README.md) for Apple Silicon and
   [CUDA/OptiX](tools/optix/README.md) for NVIDIA cards on Windows.
+- **Physics:** `drop()` lets parts fall, hit each other, bounce, stack and roll. Name them, give a speed if they are
+  thrown, and Bob works out the motion: a picture shows them at rest, a film or an animated GLB shows the fall. Up to
+  1,000 parts, each solid and rigid; parts that stand still hold the others, a bowl for example
+  ([falling_apples.pipe](examples/falling_apples.pipe), [wrecking_ball.pipe](examples/wrecking_ball.pipe),
+  [dominoes.pipe](examples/dominoes.pipe)).
 - **Animation:** anything can move, with keyframes, paths and motion blur; Bob writes PNG frames, a
   looping GIF, a Y4M video or an animated GLB
   ([below](#animation)).
@@ -309,6 +316,23 @@ node name and transform. Bob bakes a stretched copy separately when the stretch 
 crease angles or how a non-planar quad splits into triangles. Other parts that are equal up to
 their place and material store their normals and triangles once.
 
+To keep a two-colour `shader="noise"` pattern in a game engine, use
+[glb_bake.py](tools/glb_bake.py) with NumPy and Pillow. Give the part non-overlapping UVs
+in 0..1 with `unwrap()` or import a mesh with UVs. Run it where you would run `bob eval`.
+
+```sh
+python3 tools/glb_bake.py scene.pipe baked.glb --size 512
+```
+
+The tool runs `bob eval --scene` (Bob on PATH or in `$BOB`). It also accepts a Bob GLB as
+input. Bake before merging parts. Each eligible static opaque primitive gets an embedded
+sRGB base colour PNG. `--pad 4` extends colours four pixels around the islands. Parts it
+skips are reported. Increase the size if an island falls between pixels.
+
+Use an explicit `scale=` for a match. The tool samples the exported mesh in local space.
+Bob's automatic scale and the orientation before a rotation are unavailable in the GLB.
+Metallic and roughness factors stay as exported. The bake omits bump, wear and lighting.
+
 Procedural shaders (wood, marble, windows and so on) are computed inside Bob, so other tools get
 their base colour, with the shader's settings stored in the material's `extras`. Photo maps
 (`texture=`, `rough_tex=`, `bump_tex=`) are stored there too, by the path the script gave. For Blender,
@@ -325,27 +349,27 @@ and set each part's origin to its centre or base.
 mean over 31 parts; the chess pawn is left out because Blender's script for it uses no boolean, so
 it is not the same job. Every engine starts, builds the part and saves a GLB.
 
-| | Bob | Sculta 0.5.1 | Blender 4.0.2 |
+| | Bob | Sculta 0.6.0 | Blender 4.0.2 |
 |---|---|---|---|
-| Whole run (start, build, save GLB) | 2.46 ms | 4.73 ms (1.9x slower) | 613 ms (249x slower) |
-| Modeling step only | 1.00 ms | 1.89 ms (1.9x slower) | 31.5 ms (32x slower) |
-| Peak memory | 1.72 MB | 7.99 MB (4.7x more) | 220 MB (128x more) |
-| Cold start | 0.95 ms | 2.05 ms | 411 ms |
-| Program size | 1.25 MB | 7.28 MB | 149 MB, plus 466 MB of libraries |
+| Whole run (start, build, save GLB) | 2.08 ms | 4.01 ms (1.9x slower) | 523 ms (252x slower) |
+| Modeling step only | 0.81 ms | 1.42 ms (1.7x slower) | 24.4 ms (30x slower) |
+| Peak memory | 1.21 MB | 8.12 MB (6.7x more) | 224 MB (186x more) |
+| Cold start | 0.76 ms | 1.90 ms | 332 ms |
+| Program size | 1.23 MB | 7.57 MB | 149 MB, plus 466 MB of libraries |
 | Script size (words and symbols) | 70 | 70 (same script) | 719 with the bpy helpers it needs |
 | Closed solids | 32 of 32 | 32 of 32 | 32 of 32 |
 
-Bob is faster than Sculta on all 31 parts (1.3x to 2.9x) and faster than Blender on every part's
-whole run (57x to 654x). The machine is shared, so single-part ratios carry some noise. These are
+Bob is faster than Sculta on all 31 parts (1.3x to 2.8x) and faster than Blender on every part's
+whole run (74x to 629x). The machine is shared, so single-part ratios carry some noise. These are
 Bob's own test parts, small and quick to build, so Blender's startup time dominates its numbers.
 
-The same scripts, unchanged, on Bob and on Sculta 0.5.1, from start to saved GLB (geometric mean):
+The same scripts, unchanged, on Bob and on Sculta 0.6.0, from start to saved GLB (geometric mean):
 
 | | Bob is faster by | Faster on |
 |---|---|---|
-| Sculta's own cut tests | 2.2x | 8 of 8 |
-| Sculta's 100 larger models, up to 30 parts each | 1.9x | 98 of 100 |
-| Scripts that grow: cuts, joins, spheres, loops | 2.1x | 17 of 18 |
+| Sculta's own cut tests | 2.1x | 8 of 8 |
+| Sculta's 100 larger models, up to 30 parts each | 2.0x | 98 of 100 |
+| Scripts that grow: cuts, joins, spheres, loops | 2.2x | 18 of 18 |
 
 A 400-point outline bevels in about 0.01 s, a plate with four 64-sided holes and `bevel(all)` builds
 in about 0.03 s with exact rims, and a 384x192 sphere with 268 crater cuts in about 1.1 s.
@@ -366,7 +390,7 @@ Prerequisites are in [bench/README.md](bench/README.md).
   Windows, AMD experimental. Experimental builds:
   [Metal on Apple Silicon](tools/metal/README.md) and [CUDA/OptiX on Windows with an NVIDIA card](tools/optix/README.md).
 - **Imports:** GLB, glTF, STL, OBJ, 3MF, PLY and OFF, with `load("file.glb")` (`yup=true` turns Y-up files
-  that do not say so). Shapes and plain materials; no textures or animation.
+  that do not say so). Shapes and materials, with the PNG and JPEG pictures of a GLB or glTF; no animation.
 - **Exports:** GLB, STL, OBJ, 3MF, STEP, USDZ, USDA, PLY, OFF, AMF, DAE, X3D and WRL. `--draw f.svg` draws the
   front, right and top view with hidden lines and the overall size.
 - **Sculta scripts:** scripts that use only operations and options Bob has run unchanged. An

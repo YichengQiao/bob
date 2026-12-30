@@ -300,7 +300,8 @@ def add_shapes(doc, binary, versions, least=1e-6):
             # UV-mapped instances can share a name. Keep the shapes of every such mesh.
             reported = out.setdefault(name, [])
             reported.extend(shape for shape, *_ in moved if shape not in reported)
-    doc['buffers'][0]['byteLength'] = len(binary)
+    if out:  # A scene without geometry has no buffer.
+        doc['buffers'][0]['byteLength'] = len(binary)
     idle = [name for name, *_ in versions if not any(name in s for s in out.values())]
     if idle:
         raise ValueError(f"{', '.join(idle)}: moves nothing")

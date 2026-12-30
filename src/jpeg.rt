@@ -1,0 +1,407 @@
+// JPEG pictures (ITU T.81) of 8 bits a channel, baseline and progressive.
+//
+// Numbers below 0 are here what they are modulo 2^64.
+
+use crate::at::cold::{At, AtMut};
+use crate::math::*;
+use crate::mesh::Img;
+use crate::uv::be;
+
+// What `Jpeg::t` has, by the number of the colour first: what the frame says of it (its name, how many of its blocks are side by
+// side and on each other in a unit of all colours, and its table), and the last mean of a block.
+const LAST: usize = 4;
+/// Where the codes are, four for the means and four for the rest, and the tables of the steps.
+const TABLES: usize = 32;
+/// The places of the numbers, the waves, and the numbers of a block by their places, after the first and after the second pass.
+const ORDER: usize = 64;
+const WAVES: usize = 128;
+const BLOCK: usize = 256;
+
+#[derive(Drop)]
+struct Jpeg<'a> {
+    b: &'a [u8],
+    /// The place of the next byte, far out if something is wrong, the last ones read, and how many bits of the first are left.
+    i: usize,
+    c: usize,
+    n: usize,
+    /// How many blocks have nothing more.
+    none: usize,
+    /// What the scan has, a byte each: the first and the last number of a block, and which bits of them.
+    what: usize,
+    /// How many colours there are, the size, that of a unit in blocks, how many units are in a row, and how many are followed
+    /// by a marker.
+    count: usize,
+    w: usize,
+    h: usize,
+    hm: usize,
+    vm: usize,
+    wide: usize,
+    every: usize,
+    /// Whether the colours are red, green and blue.
+    rgb: bool,
+    t: Vec<usize>,
+    /// The numbers of all blocks, in the order of the file, for each place one of each colour.
+    co: Vec<u32>,
+}
+
+impl<'a> Jpeg<'a> {
+    #[inline(never)]
+    fn get(&self, k: usize) -> usize {
+        *self.t.at(k)
+    }
+
+    #[inline(never)]
+    fn set(&mut self, k: usize, v: usize) {
+        *self.t.at_mut(k) = v;
+    }
+
+    /// The four bytes at `i`.
+    #[inline(never)]
+    fn word(&self, i: usize) -> usize {
+        be(self.b, i)
+    }
+
+    /// The next bit. They end where the next marker is.
+    #[inline(never)]
+    fn bit(&mut self) -> usize {
+        if self.n == 0 {
+            self.n = 8;
+            self.c = self.word(self.i) >> 16;
+            // A zero follows on 255, or it is a marker.
+            self.i = if self.c > 0xff00 { 1 << 62 } else { self.i.wrapping_add(if self.c < 0xff00 { 1 } else { 2 }) };
+        }
+        self.n = self.n.wrapping_sub(1);
+        self.c >> (self.n & 7 | 8) & 1
+    }
+
+    /// 1 and then the next `n` bits, the first the highest.
+    #[inline(never)]
+    fn more(&mut self, n: usize) -> usize {
+        let mut v = 1usize;
+        for _ in 0..n {
+            v = v << 1 | self.bit();
+        }
+        v
+    }
+
+    /// The next symbol of code `k`: how many have 1 to 16 bits, then the symbols.
+    #[inline(never)]
+    fn symbol(&mut self, k: usize) -> usize {
+        let at = self.get(k);
+        let (mut d, mut i) = (0usize, at.wrapping_add(16));
+        for l in 0..16usize {
+            let n = self.word(at.wrapping_add(l)) >> 24;
+            d = d << 1 | self.bit();
+            if d < n && at > 0 {
+                return self.word(i.wrapping_add(d)) >> 24;
+            }
+            d = d.wrapping_sub(n);
+            i = i.wrapping_add(n);
+        }
+        self.i = 1 << 62;
+        0
+    }
+
+    /// A number of `n` bits, of which those that start with 0 are below 0.
+    #[inline(never)]
+    fn number(&mut self, n: usize) -> usize {
+        let v = self.more(n & 15);
+        let one = 1usize << (n & 15);
+        v.wrapping_sub(one).wrapping_sub(if v << 1 < one.wrapping_mul(3) { one - 1 } else { 0 })
+    }
+
+    /// Adds `v`, from the lowest bit of the scan on, to number `k`.
+    #[inline(never)]
+    fn add(&mut self, k: usize, v: usize) {
+        let v = (v << (self.what >> 8 & 15) & 0xffff_ffff) as u32;
+        let c = self.co.at_mut(k);
+        *c = c.wrapping_add(v);
+    }
+
+    /// Reads what the scan has of the block at `k` of colour `j`, by its `codes`.
+    #[inline(never)]
+    fn block(&mut self, j: usize, k: usize, codes: usize) {
+        let (mut i, to, high) = (self.what >> 24 & 255, self.what >> 16 & 63, self.what >> 12 & 15);
+        if i == 0 {
+            let v = if high > 0 {
+                self.bit()
+            } else {
+                let n = self.symbol(TABLES | codes >> 4 & 3);
+                let v = self.number(n).wrapping_add(self.get(j | LAST));
+                self.set(j | LAST, v);
+                v
+            };
+            self.add(k, v);
+            i = 1;
+        }
+        // The next one, and on which of the zeros from here on it is.
+        let (mut v, mut skip) = (0, 0usize);
+        while i <= to {
+            if skip == 0 && self.none == 0 {
+                let s = self.symbol(TABLES | 4 | codes & 3);
+                skip = (s >> 4) + 1;
+                v = self.number(s);
+                if s & 15 == 0 && skip < 16 {
+                    self.none = self.more(s >> 4);
+                }
+            }
+            if self.none > 0 && high == 0 {
+                break;
+            }
+            let k = k.wrapping_add(i);
+            i = i.wrapping_add(1);
+            let old = *self.co.at(k);
+            if old != 0 {
+                if high > 0 && self.bit() > 0 {
+                    self.add(k, if old >> 31 == 0 { 1 } else { usize::MAX });
+                }
+            } else if self.none == 0 {
+                skip = skip.wrapping_sub(1);
+                if skip == 0 {
+                    self.add(k, v);
+                }
+            }
+        }
+        self.none = self.none.saturating_sub(1);
+    }
+
+    /// Makes room for `n` numbers. It comes with what is read: the size may be wrong.
+    #[inline(never)]
+    fn grow(&mut self, n: usize) {
+        while self.co.len() < n {
+            self.co.put(0);
+        }
+    }
+
+    /// Where the block of colour `j` at (x, y) starts.
+    #[inline(never)]
+    fn place(&self, j: usize, x: usize, y: usize) -> usize {
+        y.wrapping_mul(self.wide).wrapping_mul(self.hm).wrapping_add(x).wrapping_mul(self.count).wrapping_add(j).wrapping_mul(64)
+    }
+
+    /// Reads the scan whose head is at `at`.
+    #[inline(never)]
+    fn scan(&mut self, at: usize) {
+        let ns = self.word(at) >> 24 & 3;
+        self.i = at.wrapping_add(ns * 2 + 4);
+        self.what = self.word(self.i.wrapping_sub(3));
+        let (mut across, mut down) = (0usize, 1usize);
+        let (mut left, mut x, mut y) = (1usize, 0usize, 0usize);
+        while y < down && self.i <= self.b.len() {
+            left = left.wrapping_sub(1);
+            if left == 0 {
+                left = self.every;
+                (self.n, self.none) = (0, 0);
+                if self.word(self.i) >> 19 == 0x1ffa {
+                    self.i = self.i.wrapping_add(2);
+                }
+                for j in 0..self.count {
+                    self.set(j | LAST, 0);
+                }
+            }
+            for i in 0..ns * 4 {
+                let codes = self.word(at.wrapping_add(1 + i / 4 * 2)) >> 16;
+                let (j, f) = (i % 4, self.get(i % 4));
+                if j < self.count && f >> 24 == codes >> 8 {
+                    let (mut a, mut b, mut w, mut h) = (1, 1, f >> 20 & 15, f >> 16 & 15);
+                    if ns == 1 {
+                        // A single one has its blocks row by row, without those that only fill a unit.
+                        (a, b, w, h) = (w, h, 1, 1);
+                    }
+                    (across, down) = (units(self.w.wrapping_mul(a), self.hm), units(self.h.wrapping_mul(b), self.vm));
+                    for i in 0..w * h {
+                        let k = self.place(j, x.wrapping_mul(w).wrapping_add(i & (w - 1)), y.wrapping_mul(h).wrapping_add(i >> (w >> 1)));
+                        self.grow(k.wrapping_add(64));
+                        self.block(j, k, codes);
+                    }
+                }
+            }
+            x = x.wrapping_add(1);
+            if x >= across {
+                (x, y) = (0, y + 1);
+            }
+        }
+    }
+
+    /// Makes the pixels of `im` of the numbers of all blocks.
+    #[inline(never)]
+    fn draw(&mut self, im: &mut Img) {
+        // The cosines of the sixteenths of a half turn, times 2^40, each from the two before.
+        let (mut a, mut b) = (1usize << 40, 1078384820155usize);
+        for i in 0..128usize {
+            self.set(WAVES | i, shift(a.wrapping_add(1 << 27), 28));
+            (a, b) = (b, shift(b.wrapping_mul(8227423), 22).wrapping_sub(a));
+        }
+        // The numbers go to and fro along the diagonals.
+        let mut n = ORDER;
+        for i in 0..256usize {
+            let (s, t) = (i / 16, i % 16);
+            let u = s.wrapping_sub(t);
+            if t | u < 8 {
+                self.set(n, BLOCK | if s % 2 == 0 { u.wrapping_mul(8).wrapping_add(t) } else { u.wrapping_add(t * 8) });
+                n = n.wrapping_add(1);
+            }
+        }
+        let (mut k, mut j) = (0usize, 0usize);
+        while k < self.co.len() {
+            let q = self.get(TABLES | 8 | self.get(j) >> 8 & 3);
+            if q == 0 {
+                return;
+            }
+            let mut any = 0u32;
+            for i in 0..64usize {
+                let c = *self.co.at(k | i);
+                any = any | c;
+                // With its sign in all bits above.
+                let c = ((c ^ 1 << 31) as usize).wrapping_sub(1 << 31);
+                self.set(self.get(ORDER | i), c.wrapping_mul(self.word(q.wrapping_add(i)) >> 24));
+            }
+            // One of zeros, as those that fill up the colours of half the size, stays: 0 is the mean, 128.
+            if any > 0 {
+                for i in BLOCK..BLOCK + 128 {
+                    let c = self.get(i);
+                    self.set(i, 0);
+                    let (mut from, mut to) = (if i & 7 == 0 { 4 } else { i & 7 }, (i | 63) + 1 + (i >> 3 & 7));
+                    while c != 0 && to <= (i | 63) + 64 {
+                        let v = c.wrapping_mul(self.get(WAVES | from & 127));
+                        let sum = self.t.at_mut(to);
+                        *sum = sum.wrapping_add(v);
+                        (from, to) = (from.wrapping_add((i & 7) * 2), to + 8);
+                    }
+                }
+                for i in 0..64usize {
+                    *self.co.at_mut(k | i) = level(self.get(BLOCK + 128 + i).wrapping_add((128 << 26) + (1 << 25))) ^ 128;
+                    self.set(BLOCK + 128 + i, 0);
+                }
+            }
+            k = k.wrapping_add(64);
+            j = j.wrapping_add(1);
+            if j == self.count {
+                j = 0;
+            }
+        }
+        (im.w, im.h) = (self.w, self.h);
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let mut c = 0u32;
+                for j in 0..self.count {
+                    let f = self.get(j);
+                    // It can be two or four pixels wide or high.
+                    let (x, y) = (x >> (self.hm >> (f >> 21 & 7) >> 1 & 3), y >> (self.vm >> (f >> 17 & 7) >> 1 & 3));
+                    c = c | *self.co.at(self.place(j, x >> 3, y >> 3).wrapping_add((y & 7) * 8 + (x & 7))) << (j & 3) * 8;
+                }
+                c = c ^ 0x80_8080;
+                if !self.rgb || self.count == 1 {
+                    let x = c as usize;
+                    let (y, u, v) = ((x & 255) << 26 | 1 << 25, (x >> 8 & 255).wrapping_sub(128), (x >> 16).wrapping_sub(128));
+                    let to = |a: usize, b: usize| level(y.wrapping_add(u.wrapping_mul(a)).wrapping_add(v.wrapping_mul(b)));
+                    c = to(0, 94086103) | to(23095149usize.wrapping_neg(), 47925123usize.wrapping_neg()) << 8 | to(118916973, 0) << 16;
+                }
+                im.raw.put(c);
+            }
+        }
+    }
+
+    /// Reads the file up to its end, or up to its size if not `all`. Gives whether that is there.
+    #[inline(never)]
+    fn read(&mut self, all: bool) -> bool {
+        let mut scans = 0usize;
+        while self.i < self.b.len() && scans < 99 {
+            let (x, at) = (self.word(self.i), self.i.wrapping_add(4));
+            // The markers from 0xffc0 on.
+            let (tag, end) = ((x >> 16).wrapping_sub(0xffc0), self.i.wrapping_add(x & 0xffff).wrapping_add(2));
+            self.i = self.i.wrapping_add(1);
+            // No marker, or one of those that go on with a scan.
+            if tag > 0x3e || tag >> 3 == 2 {
+                continue;
+            }
+            if tag == 0x19 {
+                self.grow(self.place(0, 0, units(self.h, self.vm).wrapping_mul(self.vm)));
+                return scans > 0;
+            }
+            self.i = end;
+            let x = self.word(at);
+            if tag == 4 || tag == 0x1b {
+                let mut i = at;
+                while i < end {
+                    let k = self.word(i) >> 24;
+                    i = i.wrapping_add(1);
+                    let mut n = 16usize;
+                    for l in 0..16usize {
+                        n = n.wrapping_add(self.word(i.wrapping_add(l)) >> 24);
+                    }
+                    let mut to = k >> 2 & 4;
+                    if tag == 0x1b {
+                        // One of 16 bits goes with more than 8 bits a channel, and is not used.
+                        (n, to) = (64 << (k >> 4 & 1), 8 | k & 16);
+                    }
+                    self.set(TABLES | to | k & 3, i);
+                    i = i.wrapping_add(n);
+                }
+            }
+            if tag == 0x1d {
+                self.every = x >> 16;
+            }
+            if tag == 0x2e && x == 0x41646f62 {
+                self.rgb = self.word(at.wrapping_add(8)) & 255 == 0;
+            }
+            if tag < 3 {
+                let y = self.word(at.wrapping_add(2));
+                (self.h, self.w) = (x >> 8 & 0xffff, y >> 8 & 0xffff);
+                // A block of 64 pixels has a bit or more.
+                let n = self.w * self.h;
+                let mut ok = x >> 24 == 8 && y & 0xfd == 1 && n > 0 && n / 512 <= self.b.len() && self.count == 0;
+                self.count = y & 3;
+                for j in 0..self.count {
+                    let f = self.word(at.wrapping_add(6 + j * 3));
+                    self.set(j, f);
+                    let (across, down) = (f >> 20 & 15, f >> 16 & 15);
+                    // 1, 2 or 4.
+                    ok = ok && 0x16 >> across & 0x16 >> down & 1 > 0;
+                    (self.hm, self.vm) = (self.hm.max(across), self.vm.max(down));
+                }
+                if !all || !ok {
+                    return ok;
+                }
+                self.wide = units(self.w, self.hm);
+            }
+            if tag == 0x1a && self.count > 0 {
+                scans = scans + 1;
+                self.scan(at);
+            }
+        }
+        false
+    }
+}
+
+/// Reads the picture `b` into `Img::raw`, or without `im` says whether it is one of those that can be read.
+#[inline(never)]
+pub fn jpeg(b: &[u8], im: Option<&mut Img>) -> bool {
+    let mut r = Jpeg { b, i: 2, c: 0, n: 0, none: 0, what: 0, count: 0, w: 0, h: 0, hm: 0, vm: 0, wide: 0, every: 0, rgb: false, t: filled(512, 0), co: Vec::new() };
+    let ok = r.read(im.is_some());
+    if let (Some(im), true) = (im, ok) {
+        r.draw(im);
+    }
+    empty(&mut r.t);
+    empty(&mut r.co);
+    std::mem::forget(r);
+    ok
+}
+
+/// `x` / 2^`n`, rounded down.
+#[inline(always)]
+fn shift(x: usize, n: usize) -> usize {
+    (x.wrapping_add(1 << 63) >> (n & 63)).wrapping_sub(1 << (63 - (n & 63)))
+}
+
+/// `x` / 2^26 from 0 to 255.
+#[inline(never)]
+fn level(x: usize) -> u32 {
+    if x >> 63 > 0 { 0 } else { (x >> 26).min(255) as u32 }
+}
+
+/// How many blocks of 8 times `m` pixels cover `n`.
+#[inline(never)]
+fn units(n: usize, m: usize) -> usize {
+    n.wrapping_add(m.wrapping_mul(8)).wrapping_sub(1) >> (3 + (m >> 1 & 7))
+}

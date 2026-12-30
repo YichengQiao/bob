@@ -149,7 +149,7 @@ pub fn flat_sides(m: &Mesh) -> Option<(Vec<Rim>, Vec<V3>)> {
     while h < nh && ok {
         let s = e.at(h).2;
         let p = m.verts.at(e.at(h).0).sub_far(&(*m.verts.at(0)));
-        (*norm.at_mut(s)) = norm.at(s).add(p.cross_far(&along(m, &e, h)));
+        (*norm.at_mut(s)) = norm.at(s).add_far(&p.cross_far(&along(m, &e, h)));
         h = h.plus(1);
     }
     let mut out: Vec<Rim> = Vec::with_capacity(nh);

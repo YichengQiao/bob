@@ -118,6 +118,16 @@ class Merge(unittest.TestCase):
         doc, _, _ = self.run_on(text + ''.join(f's{i} = box(1, at=({i + 3}, 0, 0)) | mat("steel")\n' for i in range(3)))
         self.assertEqual(sum('mesh' in n for n in doc['nodes']), 4)
 
+    def test_transmissive_parts_stay_apart_even_at_full_alpha(self):
+        text = '''left = box(1) | mat("clear", transmission=0.85, alpha=1)
+right = box(1, at=(2,0,0)) | mat("clear", transmission=0.85, alpha=1)
+a = box(1, at=(4,0,0)) | mat("steel")
+b = box(1, at=(6,0,0)) | mat("steel")
+'''
+        doc, before, after = self.run_on(text)
+        self.assertEqual((before, after), (4, 3))
+        self.assertEqual([n['name'] for n in doc['nodes'] if 'mesh' in n], ['left', 'right', 'steel'])
+
     def test_groups_and_copies_keep_their_places(self):
         text = '''a = box(1) | mat("steel")
 b = box(1, at=(3,0,0)) | mat("steel")

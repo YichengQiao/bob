@@ -1,0 +1,9 @@
+# A steel ball goes through a wall of 200 bricks, which then falls.
+render(frames=90, fps=30)
+_brick = box(0.2,0.1,0.098) | bevel(all,0.006) | mat("clay", color="#a8452f")
+def row(i) = i // 10
+inst(_brick, name="brick", at=[(0.205*(i%10-4.5) + 0.05*(row(i)%2), 0, 0.049+0.098*row(i)) for i in range(200)])
+ball = sphere(0.18, at=(0,-3,0.7)) | mat("steel")
+drop("brick", density=1800)
+drop(ball, density=7800, speed=(0,9,1.5))
+camera((3.4,-4.2,2.2), (0,0.2,0.8), fov=40)

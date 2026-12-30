@@ -127,6 +127,12 @@ for seed in range(int(sys.argv[1]) if len(sys.argv) > 1 else 40):
     p = part('load("bad.obj") | repair()')
     check(p["watertight"] and near(p["volume"], want["volume"], 2e-3) and p["bbox_max"] == want["bbox_max"], "seed %d: %s with a fault (%s): %s, not %s" % (seed, expr, fault, p, want))
 
+# A bent face of four points and one of three of them are not the same face, also where the fourth is the first of all.
+with open(os.path.join(DIR.name, "bent.obj"), "w") as o:
+    o.write("v 0 0 0\nv 1 0 0.5\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\nf 2 4 3\nf 1 4 2\n")
+p = part('load("bent.obj") | repair(fill_holes=false)')
+check(p["watertight"] and p["faces"] == 3, "repair() of a solid with a bent face: %s" % p)
+
 # subsurf(crease=true): edges of more than 20 degrees stay, as in Sculta 0.5.0.
 for turn, sharp in ((18, False), (22, True)):
     r = 5 + 4 * math.tan(math.radians(turn / 2))

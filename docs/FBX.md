@@ -3,8 +3,8 @@
 `bob-fbx` is Bob with one more format: it writes FBX 7.4 binary files directly. It is a download of its own, works offline and needs no converter, Autodesk SDK or Blender installation. Run `bob-fbx spec fbx` for a short reference.
 
 ```sh
-curl -LO https://github.com/Bndrwe/bob/releases/download/v1.3.3/bob-fbx-linux-x86_64
-curl -LO https://github.com/Bndrwe/bob/releases/download/v1.3.3/SHA256SUMS-fbx
+curl -LO https://github.com/Bndrwe/bob/releases/download/v1.4/bob-fbx-linux-x86_64
+curl -LO https://github.com/Bndrwe/bob/releases/download/v1.4/SHA256SUMS-fbx
 sha256sum -c --ignore-missing SHA256SUMS-fbx
 mkdir -p ~/.local/bin && install -m 755 bob-fbx-linux-x86_64 ~/.local/bin/bob-fbx
 ```
@@ -12,14 +12,14 @@ mkdir -p ~/.local/bin && install -m 755 bob-fbx-linux-x86_64 ~/.local/bin/bob-fb
 On Windows, in PowerShell:
 
 ```powershell
-curl.exe -Lo bob-fbx.exe https://github.com/Bndrwe/bob/releases/download/v1.3.3/bob-fbx-windows-x86_64.exe
+curl.exe -Lo bob-fbx.exe https://github.com/Bndrwe/bob/releases/download/v1.4/bob-fbx-windows-x86_64.exe
 .\bob-fbx.exe spec fbx
 ```
 
 On a Mac (`bob-fbx-macos-x86_64` for one with an Intel processor):
 
 ```sh
-curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/Bndrwe/bob/releases/download/v1.3.3/bob-fbx-macos-arm64
+curl -fL --create-dirs -o ~/.local/bin/bob-fbx https://github.com/Bndrwe/bob/releases/download/v1.4/bob-fbx-macos-arm64
 chmod +x ~/.local/bin/bob-fbx
 ```
 

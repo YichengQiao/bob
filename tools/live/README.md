@@ -16,6 +16,10 @@ The installers set up the command. From a checkout: `python3 tools/live/bob-live
 - **View:** drag to turn, scroll or pinch to zoom, right drag or two fingers to move. Tap a part
   for its size, double tap to focus on it. Keys: F frame, C script camera, W wire, P parts,
   R render, arrows turn, space plays.
+- **Fly** (V) starts at the current eye. Drag or use the arrows to look around, scroll or pinch
+  to go forward and back. Hold W/A/S/D to move, Q/E to go down/up and Shift to go faster.
+  You can fly through walls. Use the Wire button for edges while W moves you forward.
+  Esc or Fly returns to orbit where you are. Frame, Camera and focusing a part also leave Fly.
 - **On a save** the model changes in place, new and changed parts light up for a second and your
   view stays. If the script has an error, its line and Bob's fix show over the last good model.
   Meshes and pictures the script names are watched too.
@@ -59,6 +63,6 @@ Through MCP, use the `live_preview` tool. With `--page FILE.html --json` it prin
 ## Limits
 
 The view uses the exported GLB with simple lighting: one light casts shadows, glowing parts do not
-light others, metal does not mirror nearby parts, and wood, marble, photo textures, fog and
-`hdri=` skies show only in a render. It reads the sky, exposure and tone curve from the script when
+light others, metal does not mirror nearby parts, and wood, marble, photo textures on parts
+without UVs, normal maps, fog and `hdri=` skies show only in a render. It reads the sky, exposure and tone curve from the script when
 they are plain values. A script that moves things with `t` shows its first frame.

@@ -167,6 +167,18 @@ class UvTests(unittest.TestCase):
                 self.assertAlmostEqual(g[0], w[0], places=5, msg=name)
                 self.assertAlmostEqual(g[1], w[1], places=5, msg=name)
 
+    def test_transformless_groups_inherit_the_translated_ancestor(self):
+        tiny_glb(self.src)
+        doc, binary = read_glb(self.src)
+        doc['nodes'] = [
+            {'translation': [10, 0, 7], 'children': [1]},
+            {'children': [2]},
+            {'mesh': 0},
+        ]
+        write_glb(self.src, doc, binary)
+        self.assertEqual(main([self.src, self.dst]), 0)
+        self.assertEqual(uvs_of(self.dst)[1][0], (10.5, 6.75))
+
     def test_double_sided_and_existing_uvs_kept(self):
         tiny_glb(self.src, with_uv=True)
         main([self.src, self.dst, '--double-sided'])

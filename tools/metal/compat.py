@@ -52,18 +52,25 @@ def convert(name: str, source: str) -> str:
     if name in ("main", "kernel"):
         edit('#![targets("x86_64-linux")]', "")
     if name == "kernel":
-        edit("ghost { from std.List use Mem, Nodup };", "")
+        edit("ghost { from std.List use Mem, Nodup, Perm };", "")
+        # Rattle's own steps through a text; Rust has the whole check in its library.
+        start = source.index("    let mut i = 0;\n    while i < bytes.len() {")
+        end = "    Some(unsafe { std::str::from_utf8_unchecked(bytes) })\n"
+        edit(source[start:source.index(end, start) + len(end)], "    std::str::from_utf8(bytes).ok()\n")
         # Bob's contracts are single-line annotations immediately before a body.
         source = re.sub(r"^    ensures \{ [^{}\n]+ \}$(?=\n\{)", "", source, flags=re.M)
     elif name == "main":
         # The heap is Rattle's too: the other programs have that of their system.
         edit("#[global_allocator]\nstatic HEAP: pool::Heap = pool::Heap;\n", "")
         edit("mod at;", "mod kernel;\nmod elementary;\nmod at;")
-    elif name in ("mesh", "export"):
-        edit("kernel::", "crate::kernel::")
     elif name == "cli":
+        # Rust gives the arguments as texts, and ends the program itself where one is none.
+        start = source.index("    while let Some(a) = all.next_bytes() {")
+        end = "\n    }\n"
+        edit(source[start:source.index(end, start) + len(end)], "    for a in all {\n        args.put(a);\n    }\n")
+        edit(" + Copy + Unconditional {", " + Copy {")
         # Rattle's write-failure handler takes a message and a source location.
-        edit("core::panicking::abort_at(", "write_failed(", 2)
+        edit("core::panicking::abort_at(", "write_failed(", 3)
         start = source.index("    use std::os::{fd::AsRawFd, linux::fstat")
         edit(source[start:source.index("    let name = if there {", start)], PLACE)
         edit("film.into_inner().2", 'film.into_inner().expect("a frame panicked").2')
@@ -75,17 +82,18 @@ def convert(name: str, source: str) -> str:
     elif name == "render":
         # Bob 1.0 uses portable SIMD, still unstable in rustc. Keep stable Rust installs working.
         edit("mod draw;", '#[path = "draw.rs"]\nmod draw;')
-        edit("use std::simd::cmp::SimdPartialOrd;", "mod lanes;")
+        edit("use std::simd::cmp::SimdPartialOrd;", "pub(crate) mod lanes;")
         edit("use std::simd::{f32x4, f32x8, f64x2, f64x4, simd_swizzle, Select};", "use lanes::{f32x4, f32x8, f64x2, f64x4};")
         source = re.sub(r"simd_swizzle!\((\w+), ", r"lanes::swizzle(\1, ", source)
         edit("use std::simd::num::SimdFloat;", "")
         edit("use std::simd::StdFloat;", "")
-        edit("(dyn Fn(std::time::Instant) -> Real + Unconditional)", "dyn Fn(std::time::Instant) -> Real")
-        edit("(dyn Fn() + Sync + Unconditional)", "(dyn Fn() + Sync)")
+        edit(" + Copy + Unconditional,", " + Copy,")
+        edit("(dyn Fn(usize) -> bool + Sync + Unconditional)", "(dyn Fn(usize) -> bool + Sync)")
         # Its locks can not be left broken by a panic, as the program ends with it.
         edit("use std::sync::{Arc, Mutex};", "use std::sync::Arc;\nuse lanes::Mutex;")
         # rustc's frames are larger than Rattle's, and Windows gives its first thread 16 MB as well.
-        edit("scope.spawn_with_stack(1 << 23, move || f());", 'std::thread::Builder::new().stack_size(1 << 24).spawn_scoped(scope, move || f()).expect("cannot start a thread");')
+        edit("scope.spawn_with_stack(1 << 23, move || while f(next.fetch_add(1, Ordering::Relaxed)) {});",
+             'std::thread::Builder::new().stack_size(1 << 24).spawn_scoped(scope, move || while f(next.fetch_add(1, Ordering::Relaxed)) {}).expect("cannot start a thread");')
     elif name == "draw":
         edit("use std::simd::f32x4;", "use lanes::f32x4;")
     elif name == "text":
@@ -99,6 +107,14 @@ def convert(name: str, source: str) -> str:
         edit("    ghost with_last: { Self → T → Self };\n\n", "")
         edit("    ghost with_last = { λ old x. old ++ [ x ] };\n\n", "")
         edit("x: T)\n        ensures { self.new ≡ with_last self.old x };", "x: T);")
+    elif name == "fall":
+        edit("use std::num::MaybeNan;", "")
+        edit("MaybeNan<f32>", "f32")
+        edit("use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};", "")
+        edit("use std::simd::{f32x8, simd_swizzle};", "use crate::render::lanes::{f32x8, swizzle, swizzle_two};")
+        source = re.sub(r"simd_swizzle!\((\w+), \[", r"swizzle(\1, [", source)
+        source = re.sub(r"simd_swizzle!\((\w+), (\w+), ", r"swizzle_two(\1, \2, ", source)
+        source = source.replace("MaybeNan::<f32>::new(", "f32::from(")
     elif name == "real":
         # Rust f64 already admits NaNs and float-to-integer casts saturate.
         edit("use std::num::MaybeNan;", "")
@@ -113,6 +129,9 @@ def convert(name: str, source: str) -> str:
         # As Rattle works them out: the system's own differ in the last bit.
         edit("x.$f($($y)?)", "crate::elementary::$f(x $(, $y)?)")
         edit("self.0.powi(e)", "crate::elementary::powi(self.0, e)")
+
+    if name not in ("main", "kernel"):
+        source = re.sub(r"(?<![\w:])kernel::", "crate::kernel::", source)
 
     # Keep rustc style allowances local to translated modules.
     if name != "main":

@@ -425,10 +425,13 @@ def run_script(src, sculta=True, bob=True):
     return b, s
 
 
-def check(b, s, only=None, loose=()):
+def check(b, s, only=None, loose=(), coverage=None):
     """Returns a list of (kind, part, detail). `only` restricts to one (kind, part).
     `loose`: base part names whose Sculta volume comparison is skipped (their
-    tree contains shell, whose offset construction legitimately differs)."""
+    tree contains shell, whose offset construction legitimately differs).
+    For an all-parts check with Sculta, report how many Bob parts reached the
+    watertightness check, a reference check, and evaluation respectively.
+    A total of None means neither engine evaluated the script."""
     fails = []
 
     def want(kind, part):
@@ -440,6 +443,8 @@ def check(b, s, only=None, loose=()):
         if b.get("crash") or (s is None and not HAVE_SCULTA) or (s and s.get("ok")):
             if want("crash", "*"):
                 fails.append(("crash", "*", str(b.get("error"))[:200]))
+        elif coverage is not None and only is None and s is not None:
+            coverage.extend((0, 0, None))
         return fails
     # Parts Sculta rejects as ill-formed (e.g. a self-intersecting shell) are
     # garbage-in: only crashes count for them.
@@ -448,8 +453,10 @@ def check(b, s, only=None, loose=()):
     bp = {k: v for k, v in b["parts"].items() if k.split("_")[0] not in invalid}
     sok = s is not None and s.get("ok") and not s.get("boolean_approximate")
     sp = s.get("parts", {}) if sok else {}
+    compared = 0
     for name, p in bp.items():
         if want("sculta", name) and dropped.get(name) == "empty" and sok:
+            compared += 1
             ref = max([abs(v["volume"]) for v in bp.values()] + [1e-300])
             if p["volume"] > 1e-3 * ref:
                 fails.append(("sculta", name, f"bob v={p['volume']:.6g} c={p['components']} | sculta: empty result"))
@@ -457,6 +464,8 @@ def check(b, s, only=None, loose=()):
             fails.append(("wt", name, f"watertight={p['watertight']} nm={p.get('non_manifold_edges')} b={p.get('boundary_edges')}"))
         q = sp.get(name)
         if want("sculta", name) and q and q.get("watertight") and q.get("consistent_winding", True):
+            if dropped.get(name) != "empty":
+                compared += 1
             dv = abs(p["volume"] - q["volume"]) / max(abs(q["volume"]), 1e-300)
             if q["volume"] == 0 and p["volume"] == 0:
                 dv = 0
@@ -477,6 +486,8 @@ def check(b, s, only=None, loose=()):
             if p["genus"] != q["genus"] or p["components"] != q["components"] or dv > VOL_TOL_SCULTA:
                 fails.append(("sculta", name, f"bob g={p['genus']} c={p['components']} v={p['volume']:.6g} | "
                                               f"sculta g={q['genus']} c={q['components']} v={q['volume']:.6g}"))
+    if coverage is not None and only is None and s is not None:
+        coverage.extend((len(bp), compared, len(b["parts"])))
     for sfx in ("", "_t", "_r"):
         g = lambda k: bp.get(k + sfx, {}).get("volume")
         vA, vB, vU, vI, vD = g("A"), g("B"), g("U"), g("I"), g("D")
@@ -878,7 +889,7 @@ def check_normals(src):
     return [] if worst < 3e-3 else [("normals", "*", f"normal off by {worst:.4f}")]
 
 
-def check_file(path):
+def check_file(path, coverage=None):
     with open(path) as f:
         src = f.read()
     m = re.search(r"^# check: (\S+) (\S+)", src, re.M)
@@ -903,7 +914,7 @@ def check_file(path):
     loose = set(lm.group(1).split()) if lm else set()
     b, s = run_script(src)
     if kind == "all":
-        return check(b, s, loose=loose)
+        return check(b, s, loose=loose, coverage=coverage)
     return check(b, s, only=(kind, part if kind != "crash" else None), loose=loose)
 
 
@@ -1017,13 +1028,25 @@ def main():
     if args.cmd == "check":
         bad = 0
         for f in args.files:
-            res = check_file(f)
+            coverage = []
+            res = check_file(f, coverage)
             failing = bool(res)
             tag = "FAIL" if failing else "PASS"
             if (args.expect == "fail") != failing:
                 bad += 1
                 tag = "XPASS" if not failing else "UNEXPECTED-FAIL"
-            print(f"{tag:5} {os.path.basename(f)}" + (f"  {res[0][2]}" if res else ""))
+            detail = f"  {res[0][2]}" if res else ""
+            if coverage:
+                checked, compared, total = coverage
+                if total is None:
+                    if tag == "PASS":
+                        tag = "SKIP"
+                    detail += "  not evaluated: Bob and Sculta both failed"
+                elif compared < total or not total:
+                    if tag == "PASS":
+                        tag = "PARTIAL" if compared else "BOB-ONLY" if checked else "SKIP"
+                    detail += f"  Bob watertightness {checked}/{total}, Sculta {compared}/{total}"
+            print(f"{tag:5} {os.path.basename(f)}{detail}")
         return 1 if bad else 0
 
     lo, hi = (int(x) for x in args.seeds.split(":"))

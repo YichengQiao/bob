@@ -31,6 +31,7 @@ impl Quat {
         Quat { w: self.w * o.w - self.v.dot(o.v), v: o.v.mul(self.w).add(self.v.mul(o.w)).add(self.v.cross(o.v)) }
     }
 
+    #[inline(never)]
     pub fn inv(self) -> Quat {
         Quat { w: self.w, v: self.v.neg() }
     }
@@ -49,7 +50,7 @@ impl Quat {
 
     /// The motion that turns by this and takes point `p` to `to`.
     fn taking(self, p: V3, to: V3) -> Motion {
-        Motion { q: self, by: to.sub(self.turn(p)) }
+        Motion { q: self, by: to.sub_far(&self.turn(p)) }
     }
 
     /// The turn by `a` degrees about the unit vector `axis`.
@@ -213,7 +214,7 @@ impl Rig {
         }
         let w = nth(ALIASES[self.like % 4], k);
         let (l, r) = if self.like == 3 { ("", ["_l", "_r", ""]) } else { (["Left", "Right", ""][side.min(2)], ["", "", ""]) };
-        cat!(if self.like == 2 { "mixamorig:" } else { "" }, l, w, r[side.min(2)])
+        cat!(if self.like == 2 { t!("mixamorig:") } else { t!("") }, l, w, r[side.min(2)])
     }
 
     /// Works out where the pose takes every bone from the i-th on, after a change to that one. Gives the
@@ -539,7 +540,6 @@ mod heat {
         let mut near = lists(v.len());
         let mut vol = rl(0.0);
         for f in &m.faces {
-            calm();
             let p0 = *m.verts.at(*f.at(0) as usize);
             let (mut a, mut e) = (V3::zero(), V3::zero());
             for i in f {
@@ -619,6 +619,7 @@ mod heat {
         fn owned(&mut self, segs: &Vec<(usize, V3, V3, Real)>) {
             let mut best = (0, rl(1e300), rl(1.0));
             for (n, a, d, l) in segs {
+                crate::math::calm();
                 let (q, past) = nearest(self.p, *a, *d, *l);
                 let e = q.sub(self.p);
                 // Where two bones meet, the one that points more toward the vertex has it.

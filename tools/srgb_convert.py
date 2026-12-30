@@ -66,25 +66,28 @@ def arguments(text, start, pos=None):
     return [], len(text)
 
 
-def conv_items(text, start, end, spans, where, warn):
+def conv_items(text, start, end, spans, where, warn, scan=None):
     out = []
     for a, b in spans[:3]:
+        out.append(scan(start, a) if scan else text[start:a])
         it = text[a:b]
         number = NUM.match(it)
         if number:
             lo, hi = number.span(1)
-            out.append(text[start:a + lo] + srgb(float(number[1])))
-            start = a + hi
-        elif it.strip():
-            warn(f"{where}: colour part {it.strip()!r} is an expression, left linear")
-    return "".join(out) + text[start:end]
+            out.append(it[:lo] + srgb(float(number[1])) + it[hi:])
+        else:
+            out.append(it)
+            if it.strip():
+                warn(f"{where}: colour part {it.strip()!r} is an expression, left linear")
+        start = b
+    return "".join(out) + (scan(start, end) if scan else text[start:end])
 
 
-def convert(text, name):
+def convert(text, name, start_line=1):
     warns = []
     warn = lambda m: warns.append(f"{name}: {m}")
     out, i, stack, n = [], 0, [], len(text)
-    line = 1
+    line = start_line
     after_pipe = False
     while i < n:
         ch = text[i]
@@ -132,7 +135,18 @@ def convert(text, name):
                 # Keywords do not consume a position. A pipe supplies position 0 (the part).
                 items, j = arguments(text, rest, pos=1 if piped else 0)
                 if len(items) >= 3:
-                    out.append(conv_items(text, i, j + 1, items, f"line {line}", warn))
+                    sub_line = line + text.count("\n", i, rest + 1)
+                    pos_line = rest + 1
+                    def scan(lo, hi):
+                        nonlocal sub_line, pos_line
+                        if lo == hi:
+                            return ""
+                        sub_line += text.count("\n", pos_line, lo)
+                        pos_line = lo
+                        sub, sub_warns = convert(text[lo:hi], name, sub_line)
+                        warns.extend(sub_warns)
+                        return sub
+                    out.append(text[i:rest + 1] + conv_items(text, rest + 1, j, items, f"line {line}", warn, scan) + ")")
                     line += text[i:j + 1].count("\n")
                     i = j + 1
                     continue

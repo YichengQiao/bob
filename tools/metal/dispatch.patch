@@ -8,19 +8,19 @@
      json: bool,
      scene: bool,
      /// All parts of a GLB in one mesh with one material.
-@@ -162,17 +163,35 @@
+@@ -133,17 +134,35 @@
  
  fn usage() -> String {
      // The two command lines that start the cli section.
 +    let p = render::program();
      let cli = spec_text("cli");
      let n = find(&cli, "\n ", 0).unwrap_or(cli.len());
--    cat!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language.", cli.as_str().span(4, n))
+-    cat!(t!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language."), cli.as_str().span(4, n))
 +    cat!("bob: 3D modeling and path tracing from a script; `bob spec` gives the language.", cli.as_str().span(4, n)).replace("bob ", &format!("{p} ")) + &format!("\n  {p} devices\n  render and eval accept --gpu (default) or --cpu")
  }
  
  fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
--    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
+-    let mut o = Opts { json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: w!("-").text(), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
 +    let mut o = Opts { metal: true, json: false, outs: Vec::new(), format: String::new(), renders: Vec::new(), scene: false, merge: false, visibility: false, spp: 0, size: (0, 0), script: st("-"), quiet: false, frames: 0, fps: 0, full: false, preview: false, fast: false, strict: true, scripts: Vec::new(), sets: Vec::new(), variants: Vec::new(), out_dir: String::new(), exts: Vec::new(), units: [String::new(), String::new()] };
      let mut i = start;
      while i < args.len() {
@@ -46,7 +46,7 @@
          let k = which(a, "--json --full --preview --fast --quiet -q --scene --visibility --strict --no-strict --out -o --draw --render --set --from --to --variant --ext --format --out-dir --spp --frames --fps --size --merge");
          // From --out on they have a value.
          let mut v = String::new();
-@@ -661,7 +680,7 @@
+@@ -698,7 +717,7 @@
          sc.render.threads = cores();
      }
      sc.render.threads = sc.render.threads.min(256);
@@ -55,7 +55,7 @@
          return Err(m!("render: size is at most 8192x4096 pixels in all").fail());
      }
      if sc.render.spp > 1 << 16 {
-@@ -705,7 +724,7 @@
+@@ -742,7 +761,7 @@
          return Err(m!("nothing to render: the script makes no part, or only empty ones (names that start with _ are not parts)").fail());
      }
      let start = std::time::Instant::now();
@@ -64,7 +64,7 @@
      if empty {
          // An empty first moment does not set the camera or the exposure for a part that enters later.
          (held.hi, held.view, held.gain) = (V3::splat(rl(-1e300)), V3::zero(), rl(0.0));
-@@ -1028,7 +1047,7 @@
+@@ -1095,7 +1114,7 @@
          let mut one: Vec<&Mesh> = Vec::new();
          one.put(&rest);
          let mut hair = Vec::new();
@@ -73,7 +73,7 @@
          free!(one);
          let mut looks = coat::looks(&hair);
          let (mut n, mut k) = (0usize, 0);
-@@ -1675,17 +1694,22 @@
+@@ -1821,17 +1840,22 @@
              }
              cmd_run(o)
          }
@@ -86,14 +86,14 @@
              let t = if args.len() > 2 { args[2].as_str() } else { "" };
              let out = spec_text(t);
              if out.is_empty() {
-                 return Err(words!("no spec topic '", t, m!("' (see `bob spec`)")));
+                 return Err(words!(t!("no spec topic '"), t, m!("' (see `bob spec`)")));
              }
 -            say_line(&out);
 +            say_line(&out.replace("bob ", &format!("{} ", render::program())));
              Ok(())
          }
          /* version --version -V */ 3 | 4 | 5 => {
--            say_s(words!("bob ", VERSION, '\n', PROJECT_URL, '\n'));
+-            say_s(words!(t!("bob "), VERSION, '\n', PROJECT_URL, '\n'));
 +            say(&format!("{} {}\n{}\n", render::program(), VERSION, PROJECT_URL));
              Ok(())
          }
@@ -110,42 +110,45 @@
  use crate::lang::*;
  use crate::math::*;
  use crate::mesh::*;
-@@ -4106,7 +4109,9 @@
+@@ -4483,7 +4486,9 @@
  /// `held` is what the pictures of a film share, filled in by the first. If it has `strands`, `hair` gets those for a
  /// file (see `grow`), and the picture is none to keep.
  #[inline(never)]
--pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Image {
-+pub fn render(sc: &Scene, parts: &Vec<&Mesh>, metal: bool, clock: &dyn Fn(std::time::Instant) -> Real, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
+-pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant) -> Real + Copy, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Image {
++pub fn render(sc: &Scene, parts: &Vec<&Mesh>, metal: bool, clock: impl Fn(std::time::Instant) -> Real + Copy, start: std::time::Instant, sum: &mut Past, moment: usize, last: bool, held: &mut Held, hair: &mut Hair) -> Result<Image, String> {
 +    // The CPU adds up the moments of motion blur.
 +    let metal = metal && last && moment == 0 && !sc.render.fast;
      let rs = &sc.render;
      let w = if rs.width < 8 { 8 } else { rs.width };
      let h = if rs.height < 8 { 8 } else { rs.height };
-@@ -4143,6 +4148,9 @@
-         let bent = !unbent.is_empty();
-         let vs = if bent { &unbent } else { &m.verts };
-         let (plo, phi) = extent(vs);
-+        if metal {
-+            gpu::check_bounds(plo, phi)?;
+@@ -4492,7 +4497,13 @@
+     let t_start = clock();
+     let unit = unit_mm(&sc.units) * 0.001;
+     // What the last picture of a film was made from does for this one too, but for the parts that are not the same.
+-    let film = rs.frames > rl(1.0) || !(last && moment == 0);
++    let film = !metal && (rs.frames > rl(1.0) || !(last && moment == 0));
++    if metal {
++        for m in parts {
++            let (lo, hi) = extent(&m.verts);
++            gpu::check_bounds(lo, hi)?;
 +        }
-         let mi = mats.len().u32_in();
-         if mt.fx.x == rl(0.0) {
-             mt.fx.x = rs.round;
-@@ -4446,7 +4454,12 @@
-     let mut made = if let Some(m) = was {
-         m
-     } else {
--        let bvh = Bvh::build(tris, attrs, false, if rs.fast { 0 } else { threads });
++    }
+     let mut made = sum.1.take().unwrap_or_else(|| Box::new(Made::new()));
+     let first = made.meet(parts, film, sc, unit);
+     let mut lo = V3::splat(rl(1e300));
+@@ -4500,7 +4511,10 @@
+     // Those that stand still, then those that move.
+     for pass in first..if film { 2 } else { 1 } {
+         made.fill(parts, pass, film, sc, rs, unit, &mut lo, &mut hi);
+-        made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads });
 +        // Metal builds a native acceleration structure. Bob's own is just for measuring the light and for a photo's focus.
-+        let bvh = if metal && !(rs.photo && sc.camera.focus <= rl(0.0) && sc.render.frames <= rl(1.0)) && (held.gain > rl(0.0) || !rs.meter || rs.tonemap > 2 && rs.tonemap < 6) {
-+            Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs }
-+        } else {
-+            Bvh::build(tris, attrs, false, if rs.fast { 0 } else { threads })
-+        };
-         Box::new(Made { key, bvh, mats, tex, edges })
-     };
-     // The ground, and flakes and drops, have the last ones, after those of the moments before.
-@@ -4292,6 +4305,11 @@
++        if !metal || rs.photo && sc.camera.focus <= rl(0.0) && rs.frames <= rl(1.0) || held.gain <= rl(0.0) && rs.meter && (rs.tonemap <= 2 || rs.tonemap >= 6) {
++            made.bvh.build(made.still[2], false, if rs.fast { 0 } else { threads });
++        }
+         made.settle(pass);
+     }
+     let mut mats = made.looks(film);
+@@ -4643,6 +4657,11 @@
          held.gain = clamp((clamp(lev, rl(low), rl(top)) / fmax(lev, rl(1e-9))).powf(rl(0.75)), rl(0.01), rl(2.5));
      }
      let exp = (rl(2.0).powf(rs.exposure) * held.gain).get();
@@ -157,7 +160,7 @@
      ctx.part = rs.transparent && !(last && moment == 0);
      if sc.air.much > rl(0.0) && !rs.fast {
          // A quarter of a frame's time, for rain half, or the part of it that this moment is.
-@@ -4377,8 +4395,6 @@
+@@ -4732,8 +4751,6 @@
      }
      free!(fall);
      let t_dn = clock() - t_start;
@@ -166,9 +169,9 @@
      // Transparent: no glow or lens, which would spread colour over pixels with alpha 0.
      if h > 0 && bl > rl(0.0) && !rs.transparent {
          color = bloom(&color, w, h, fmin(bl, rl(1.0)), rl(1.0) / exp);
-@@ -4400,7 +4416,7 @@
+@@ -4755,7 +4772,7 @@
      discard(rows);
-     free!(color, alike);
+     free!(color);
      held.shared = (t_dn - t_bvh) * 0.001;
 -    Image { w, h, rgb, a, stats }
 +    Ok(Image { w, h, rgb, a, stats: cat!(stats, " backend=cpu") })

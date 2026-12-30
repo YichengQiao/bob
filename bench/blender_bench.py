@@ -336,7 +336,8 @@ def peak_rss_mb(cmd, timeout=600):
         tf = f.name
     try:
         subprocess.run([GNU_TIME, "-f", "%M", "-o", tf] + cmd, capture_output=True, timeout=timeout)
-        return int(open(tf).read().strip().splitlines()[-1]) / 1024.0
+        with open(tf) as rf:
+            return int(rf.read().strip().splitlines()[-1]) / 1024.0
     except Exception:
         return None
     finally:
@@ -369,7 +370,8 @@ def sha256(path):
 
 VALIDATE_BPY = r"""
 import bpy, bmesh, json, sys
-jobs = json.load(open(sys.argv[sys.argv.index("--") + 1]))
+with open(sys.argv[sys.argv.index("--") + 1]) as _jf:
+    jobs = json.load(_jf)
 out_path = sys.argv[sys.argv.index("--") + 2]
 weld = float(sys.argv[sys.argv.index("--") + 3])
 res = {}
@@ -427,7 +429,8 @@ for key, path in jobs:
         "bbox_size": [hi[i] - lo[i] for i in range(3)],
     }
     bm.free()
-json.dump(res, open(out_path, "w"))
+with open(out_path, "w") as _of:
+    json.dump(res, _of)
 """
 
 
@@ -435,22 +438,30 @@ def validate(jobs, workdir):
     jp = os.path.join(workdir, "validate_jobs.json")
     op = os.path.join(workdir, "validate_out.json")
     sp = os.path.join(workdir, "validate.py")
-    json.dump(jobs, open(jp, "w"))
-    open(sp, "w").write(VALIDATE_BPY)
+    with open(jp, "w") as f:
+        json.dump(jobs, f)
+    with open(sp, "w") as f:
+        f.write(VALIDATE_BPY)
+    if os.path.exists(op):
+        os.unlink(op)
     r = subprocess.run([BLENDER, "-b", "--factory-startup", "--python", sp, "--", jp, op, str(WELD)],
                        capture_output=True, text=True, timeout=3600)
-    if not os.path.exists(op):
-        raise RuntimeError("validation failed: " + r.stderr[-2000:] + r.stdout[-2000:])
-    return json.load(open(op))
+    if r.returncode != 0 or not os.path.exists(op):
+        raise RuntimeError(f"validation failed (exit {r.returncode}): " + r.stderr[-2000:] + r.stdout[-2000:])
+    with open(op) as f:
+        return json.load(f)
 
 
 # --------------------------------------------------------------------------- sizes / machine
 
 def ldd_closure(binary):
     try:
-        out = subprocess.run(["ldd", binary], capture_output=True, text=True).stdout
+        r = subprocess.run(["ldd", binary], capture_output=True, text=True)
     except Exception:
         return 0, 0
+    if r.returncode != 0:
+        return 0, 0
+    out = r.stdout
     paths = set()
     for line in out.splitlines():
         m = re.search(r"=>\s*(/\S+)", line) or re.match(r"\s*(/\S+)", line)
@@ -462,7 +473,12 @@ def ldd_closure(binary):
 def du_bytes(path):
     if not os.path.exists(path):
         return 0
-    r = subprocess.run(["du", "-sb", path], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["du", "-sb", path], capture_output=True, text=True)
+    except OSError:
+        return 0
+    if r.returncode != 0:
+        return 0
     try:
         return int(r.stdout.split()[0])
     except Exception:
@@ -491,31 +507,44 @@ def sizes():
     }
 
 
+def _cmd_line(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except Exception:
+        return ""
+    if r.returncode != 0:
+        return ""
+    lines = r.stdout.splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def machine():
     cpu = ""
     try:
-        for line in open("/proc/cpuinfo"):
-            if line.startswith("model name"):
-                cpu = line.split(":", 1)[1].strip()
-                break
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    cpu = line.split(":", 1)[1].strip()
+                    break
     except Exception:
         pass
     mem = ""
     try:
-        for line in open("/proc/meminfo"):
-            if line.startswith("MemTotal"):
-                mem = line.split(":", 1)[1].strip()
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal"):
+                    mem = line.split(":", 1)[1].strip()
+                    break
     except Exception:
         pass
-    blender_ver = subprocess.run([BLENDER, "--version"], capture_output=True, text=True).stdout.splitlines()[:1]
     return {
         "cpu": cpu, "cores": os.cpu_count(), "mem": mem, "kernel": platform.release(),
         "python": platform.python_version(), "loadavg_start": os.getloadavg(),
-        "bob_version": subprocess.run([BOB, "version"], capture_output=True, text=True).stdout.split("\n")[0].strip(),
+        "bob_version": _cmd_line([BOB, "version"]),
         "bob_sha256": sha256(BOB),
-        "sculta_version": subprocess.run([SCULTA, "version"], capture_output=True, text=True).stdout.strip(),
+        "sculta_version": _cmd_line([SCULTA, "version"]),
         "sculta_sha256": sha256(SCULTA),
-        "blender_version": blender_ver[0] if blender_ver else "",
+        "blender_version": _cmd_line([BLENDER, "--version"]),
         "rss_method": "GNU time %M" if GNU_TIME else "wait4 ru_maxrss (inflated by the Python parent)",
         "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
     }
@@ -524,7 +553,8 @@ def machine():
 # --------------------------------------------------------------------------- main bench
 
 def bench_task(tid, pipe_path, bpy_src, reps, workdir):
-    src = open(pipe_path).read()
+    with open(pipe_path) as f:
+        src = f.read()
     header, body, origin = bpy_src
     res = {"task": tid, "origin": origin, "part": last_name(src)}
     res["bob_tokens"] = tokens(src)
@@ -536,7 +566,8 @@ def bench_task(tid, pipe_path, bpy_src, reps, workdir):
 
     glb = {e: os.path.join(workdir, f"{tid}.{e}.glb") for e in ("bob", "sculta", "blender")}
     script = os.path.join(workdir, f"{tid}.bpy.py")
-    open(script, "w").write(blender_script(header, body, glb["blender"]))
+    with open(script, "w") as f:
+        f.write(blender_script(header, body, glb["blender"]))
 
     cmds = {
         "bob": [BOB, "eval", "--out", glb["bob"], pipe_path],
@@ -766,7 +797,8 @@ def write_md(path, data):
         for f in data["findings"]:
             A(f"- {f}")
         A("")
-    open(path, "w").write("\n".join(L) + "\n")
+    with open(path, "w") as f:
+        f.write("\n".join(L) + "\n")
 
 
 def cold_start(reps):
@@ -827,12 +859,14 @@ def main():
     args = ap.parse_args()
     if args.from_json:
         jp = os.path.join(RESULTS, "blender.json")
-        data = json.load(open(jp))
+        with open(jp) as f:
+            data = json.load(f)
         for r in data["tasks"]:
             r["note"] = REF_NOTES.get(r["task"], r.get("note", ""))
         data["findings"] = compute_findings(data["tasks"])
         data["summary"] = summarize(data["tasks"], data["sizes"], data["cold_start"])
-        json.dump(data, open(jp, "w"), indent=1)
+        with open(jp, "w") as f:
+            json.dump(data, f, indent=1)
         write_md(os.path.join(RESULTS, "BLENDER.md"), data)
         for f in data["findings"]:
             print("FINDING:", f)
@@ -857,7 +891,8 @@ def main():
             continue
         r, g = bench_task(tid, p, srcs[tid], args.reps, workdir)
         r["note"] = REF_NOTES.get(tid, "")
-        r["pipe_sha256"] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+        with open(p, "rb") as f:
+            r["pipe_sha256"] = hashlib.sha256(f.read()).hexdigest()
         rows.append(r)
         glbs[tid] = g
         print(f"{tid:18} wall bob {fmt(r.get('bob_wall_ms'),2):>7} sculta {fmt(r.get('sculta_wall_ms'),2):>7} blender {fmt(r.get('blender_wall_ms')):>7} | "
@@ -899,7 +934,8 @@ def main():
             "findings": findings, "vol_tol": VOL_TOL, "weld": WELD, "tasks": rows,
             "bpy_scripts": {k: {"origin": v[2], "body": v[1]} for k, v in srcs.items()}}
     os.makedirs(RESULTS, exist_ok=True)
-    json.dump(data, open(os.path.join(RESULTS, "blender.json"), "w"), indent=1)
+    with open(os.path.join(RESULTS, "blender.json"), "w") as f:
+        json.dump(data, f, indent=1)
     write_md(os.path.join(RESULTS, "BLENDER.md"), data)
     print(json.dumps(s, indent=1))
     for f in findings:

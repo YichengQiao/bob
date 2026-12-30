@@ -20,6 +20,8 @@ fn lacks(sc: &Scene) -> Option<&'static str> {
         "fur"
     } else if sc.air.fps > rl(0.0) {
         "snow, rain, lit fog and wind"
+    } else if sc.images.iter().any(|im| im.cut > 0) || sc.parts.iter().any(|p| p.1.mat.gl > 0) {
+        "pictures with holes and those of loaded models"
     } else {
         return None;
     })
@@ -35,12 +37,13 @@ pub(super) fn check(sc: &Scene) -> Result<(), String> {
 
 /// Whether to try Metal for the scene.
 pub(super) fn metal(sc: &Scene) -> bool {
-    if ASKED.load(Ordering::Relaxed) {
-        return true;
-    }
+    // check() has no pictures yet, so some of this may be new here.
     if let Some(what) = lacks(sc) {
         note(&format!("Metal does not support {what}"));
         return false;
+    }
+    if ASKED.load(Ordering::Relaxed) {
+        return true;
     }
     match render::device() {
         Ok(_) => true,

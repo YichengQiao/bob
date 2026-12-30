@@ -1,10 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.kernel.crate.given use edges-given, in_range-given, is_closed-given, pad-given, starts-given
-from Rattle.kernel.specs use InRange, edges as edges-spec, flip
+from Rattle.kernel.crate.given use arrange-given, edges-given, in_range-given, is_closed-given, pad-given, text-given
+from Rattle.kernel.specs use InRange, IsUtf8, edges as edges-spec, flip
 from native.List use get_elem?, replicate
-from std.List use Mem
+from std.List use Mem, Perm
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -24,22 +24,29 @@ in_range = record {
     × (InRange now.vertex_count now.t-iterator → InRange now.vertex_count now.tris.now);
 }
 
--- The scan for repeats: no two neighbours below `i` are equal. The scan for reverses: every key below `j`
+-- The scan for the order: of two neighbours below `i`, the first is less. The scan for reverses: every key below `j`
 -- has its reverse among the keys, and isn't its own reverse.
 abbrev pub is_closed {𝓁} : is_closed-given {𝓁, _}
 is_closed = record {
   loop-i = λ now. (1 ≤ now.i)
-    × ((k x y : ℕ) → suc k < now.i → get_elem? now.keys k ≡ Some x → get_elem? now.keys (suc k) ≡ Some y → x ≢ y);
+    × ((k x y : ℕ) → suc k < now.i → get_elem? now.keys k ≡ Some x → get_elem? now.keys (suc k) ≡ Some y → x < y);
   loop-i-measure = λ now. length now.keys - now.i;
   loop-j = λ now. (k x : ℕ) → k < now.j → get_elem? now.keys k ≡ Some x → Mem (flip x) now.keys × (flip x ≢ x);
   loop-j-measure = λ now. length now.keys - now.j;
 }
 
--- The scan for where each vertex's edges start goes down to 0.
-abbrev pub starts {𝓁} : starts-given {𝓁, _}
-starts = record {
-  loop-i = λ now. now.i ≤ length now.sorted.now;
-  loop-i-measure = λ now. now.i;
+-- Whatever has been traded so far, the keys are the same ones in another order. Within the last loops the
+-- gap isn't 0, and the key that moves down stands where it is looked for.
+abbrev pub arrange {𝓁} : arrange-given {𝓁, _}
+arrange = record {
+  loop-key = λ now. ⊤;
+  loop-n = λ now. ⊤;
+  loop-next = λ now. Perm now.args.keys.old now.keys.old;
+  loop-gap = λ now. Perm now.args.keys.old now.keys.old;
+  loop-gap-measure = λ now. now.gap;
+  loop-i = λ now. Perm now.args.keys.old now.keys.old;
+  loop-j = λ now. Perm now.args.keys.old now.keys.old;
+  loop-j-measure = λ now. now.j;
 }
 
 -- Each push brings the length closer to a multiple of four.
@@ -50,4 +57,11 @@ pad = record {
     × (length now.args.bytes.old ≤ length now.bytes.old)
     × (length now.bytes.old - length now.args.bytes.old ≤ (4 - length now.args.bytes.old % 4) % 4);
   loop-bytes-measure = λ now. (4 - length now.bytes % 4) % 4;
+}
+
+-- What is left is text just when all of it is.
+abbrev pub text {𝓁} : text-given {𝓁, _}
+text = record {
+  loop-i = λ now. IsUtf8 (drop now.i now.bytes.now) ↔ IsUtf8 now.bytes.now;
+  loop-i-measure = λ now. length now.bytes - now.i;
 }

@@ -1,0 +1,704 @@
+// Packs the functions of a program that Rattle's linker wrote, before its symbol table goes: it knows
+// where each function starts and how long it is. Functions move as a whole and stay the same but for
+// the distances in them:
+// - Of functions that do the same, one stays. Of those that nothing leads to, none does.
+// - They follow each other without gaps. One that ends with a jump to another goes right before it,
+//   without the jump.
+// - The constants that the compiler puts behind a function's code go apart from it, each once, where
+//   they may overlap.
+// - Some go into what the first page has left.
+// - What gets free is at the end of the code, and in one place before that if it is more.
+// What is behind some functions are tables, whose format is the linker's affair. So these functions
+// stay where they are, and so does each that a word of such a table, or of the data, may lead to.
+// Where anything is not as expected, nothing is packed. `test_the_code_does_the_same` in
+// ../test_strip.py follows both programs through all of their code.
+
+use crate::{PAGE, SHF_ALLOC, SHF_EXECINSTR, word};
+
+const SHT_PROGBITS: u32 = 1;
+const SHT_SYMTAB: u32 = 2;
+const SHT_RELA: u32 = 4;
+const STT_FUNC: u64 = 2;
+const FILL: u8 = 0xcc;
+/// Constants are read from this many bytes after the address that the code takes.
+const AHEAD: usize = 16;
+/// Where constants may start.
+const ALIGN: usize = 8;
+/// What has fewer bytes fills gaps.
+const SMALL: usize = 64;
+
+/// What an instruction does to the order in which things run.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// It goes on with the next one, as far as it is known.
+    On,
+    /// It never does.
+    Ends,
+    /// It jumps by the distance in its last four bytes, and never goes on.
+    Jump,
+    /// It may go by the distance in its last four bytes, and may go on.
+    Near,
+    /// It may go by the distance in its last byte. The flag tells whether it may go on.
+    Short(bool),
+    /// It takes an address into this register.
+    Lea(usize),
+}
+
+/// An instruction: its length, its way, and where its distance of four bytes is, if it has one.
+#[derive(Clone, Copy)]
+struct Step {
+    n: usize,
+    way: Way,
+    field: Option<usize>,
+}
+
+fn byte(b: &[u8], at: usize) -> Option<usize> {
+    Some(*b.get(at)? as usize)
+}
+
+/// The instruction at `at`, if it is one of those that are known here.
+fn step(b: &[u8], at: usize) -> Option<Step> {
+    let mut i = at;
+    let (mut half, mut wide, mut high) = (false, false, 0);
+    // Prefixes.
+    loop {
+        match byte(b, i)? {
+            0x66 => half = true,
+            0xf0 | 0xf2 | 0xf3 | 0x2e | 0x3e | 0x64 => (),
+            _ => break,
+        }
+        i += 1;
+    }
+    let rex = byte(b, i)?;
+    if rex & 0xf0 == 0x40 {
+        wide = rex & 8 != 0;
+        high = (rex & 4) * 2;
+        i += 1;
+    }
+    let mut op = byte(b, i)?;
+    i += 1;
+    let long = if half && !wide { 2 } else { 4 };
+    let mut way = Way::On;
+    // Whether a byte tells the operands, and how many bytes of a number come at the end.
+    let (operands, number) = match op {
+        0x0f => {
+            op = byte(b, i)?;
+            i += 1;
+            match op {
+                0x05 | 0x31 | 0x77 | 0xa2 | 0xc8..=0xcf => (false, 0),
+                0x0b => {
+                    way = Way::Ends;
+                    (false, 0)
+                }
+                0x38 => {
+                    i += 1;
+                    (true, 0)
+                }
+                0x3a => {
+                    i += 1;
+                    (true, 1)
+                }
+                0x80..=0x8f => {
+                    way = Way::Near;
+                    (false, 4)
+                }
+                0x70..=0x73 | 0xa4 | 0xac | 0xba | 0xc2 | 0xc4..=0xc6 => (true, 1),
+                0x10..=0x1f | 0x28..=0x2f | 0x40..=0x6f | 0x74..=0x76 | 0x7e | 0x7f | 0x90..=0x9f => (true, 0),
+                0xa3 | 0xa5 | 0xab | 0xad..=0xb8 | 0xbb..=0xc1 | 0xc3 | 0xc7 | 0xd0..=0xfe => (true, 0),
+                _ => return None,
+            }
+        }
+        0xc4 | 0xc5 => {
+            // The short form names the first of three maps of instructions.
+            let map = if op == 0xc5 { 1 } else { byte(b, i)? & 31 };
+            i += if op == 0xc5 { 1 } else { 2 };
+            op = byte(b, i)?;
+            i += 1;
+            match (map, op) {
+                (1, 0x77) => (false, 0),
+                (1, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6) | (3, _) => (true, 1),
+                (1 | 2, _) => (true, 0),
+                _ => return None,
+            }
+        }
+        0x00..=0x3f => match op & 7 {
+            0..=3 => (true, 0),
+            4 => (false, 1),
+            5 => (false, long),
+            _ => return None,
+        },
+        0x50..=0x5f | 0x90..=0x99 | 0xa4..=0xa7 | 0xaa..=0xaf | 0xc9 | FILL_CODE => (false, 0),
+        0x63 | 0x84..=0x8b | 0x8f | 0xd0..=0xd3 | 0xd8..=0xdf | 0xfe => (true, 0),
+        0x68 | 0xa9 => (false, long),
+        0x69 | 0x81 | 0xc7 => (true, long),
+        0x6a | 0xa8 | 0xb0..=0xb7 => (false, 1),
+        0x6b | 0x80 | 0x83 | 0xc0 | 0xc1 | 0xc6 => (true, 1),
+        0x70..=0x7f | 0xe0..=0xe3 => {
+            way = Way::Short(true);
+            (false, 1)
+        }
+        0x8d => {
+            way = Way::Lea((byte(b, i)? >> 3 & 7) + high);
+            (true, 0)
+        }
+        0xb8..=0xbf => (false, if wide { 8 } else { long }),
+        0xc3 => {
+            way = Way::Ends;
+            (false, 0)
+        }
+        0xe8 | 0xe9 => {
+            way = if op == 0xe9 { Way::Jump } else { Way::Near };
+            (false, 4)
+        }
+        0xeb => {
+            way = Way::Short(false);
+            (false, 1)
+        }
+        // `test` has a number, the others of these groups do not.
+        0xf6 | 0xf7 => (true, if byte(b, i)? >> 3 & 7 > 1 { 0 } else if op == 0xf6 { 1 } else { long }),
+        0xff => {
+            if byte(b, i)? >> 3 & 7 == 4 {
+                way = Way::Ends;
+            }
+            (true, 0)
+        }
+        _ => return None,
+    };
+    let mut field = None;
+    if operands {
+        let modrm = byte(b, i)?;
+        i += 1;
+        let (kind, mut base) = (modrm >> 6, modrm & 7);
+        if kind != 3 {
+            if base == 4 {
+                base = if byte(b, i)? & 7 == 5 { 8 } else { 0 };
+                i += 1;
+            }
+            if kind == 0 && base == 5 {
+                field = Some(i);
+            }
+            i += match kind {
+                0 => if base == 5 || base == 8 { 4 } else { 0 },
+                1 => 1,
+                _ => 4,
+            };
+        }
+    }
+    if way == Way::Near || way == Way::Jump {
+        field = Some(i);
+    }
+    i += number;
+    if i > b.len() || i - at > 15 {
+        return None;
+    }
+    Some(Step { n: i - at, way, field })
+}
+
+const FILL_CODE: usize = FILL as usize;
+
+/// A place in a function that holds the distance from `end` to an address. Both count from the
+/// function's start.
+#[derive(Clone, Copy)]
+struct Far {
+    at: usize,
+    end: usize,
+    to: usize,
+}
+
+#[derive(Drop)]
+struct Function {
+    at: usize,
+    size: usize,
+    /// How many bytes of it are code and tables of jumps, without what fills up at the end, but for
+    /// one byte of that, a trap, if the code leads there.
+    code: usize,
+    fars: Vec<Far>,
+    /// Where its constants start, or its size, and the places that lead there.
+    pool: usize,
+    leas: Vec<Far>,
+    /// The address that its last instruction jumps to.
+    jumps: Option<usize>,
+    stays: bool,
+}
+
+/// The function at the address `at`, from its instructions, which `b` has at the same place.
+fn read(b: &[u8], at: usize, size: usize) -> Option<Function> {
+    let end = at + size;
+    let to = |place: usize, after: usize| Some(word(b, place, 4)?.wrapping_add(after as u64) as usize & 0xffff_ffff);
+    let (mut starts, mut shorts, mut tables) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut fars, mut leas): (Vec<Far>, Vec<Far>) = (Vec::new(), Vec::new());
+    let (mut pool, mut stop, mut i, mut code) = (end, end, at, at);
+    let (mut goes_on, mut jumps, mut stays, mut traps) = (true, None, false, false);
+    // Behind it is only what fills up, not the next function.
+    let ends = end % 16 != 0;
+    while i < stop {
+        let s = step(b, i)?;
+        let next = i + s.n;
+        if next > stop {
+            return None;
+        }
+        starts.push(i);
+        if b.get(i) != Some(&FILL) {
+            code = next;
+            goes_on = !matches!(s.way, Way::Ends | Way::Jump | Way::Short(false));
+            jumps = None;
+        }
+        if let Way::Short(_) = s.way {
+            let by = byte(b, next - 1)?;
+            shorts.push(if by < 128 { next + by } else { (next + by).checked_sub(256)? });
+        }
+        if let Some(place) = s.field {
+            let target = to(place, next)?;
+            let far = Far { at: place - at, end: next - at, to: target };
+            let inside = target >= at && target < end;
+            match s.way {
+                Way::Near | Way::Jump if inside && target > at || ends && target == end => shorts.push(target),
+                // To its own start: a loop or a call, which stays as it is wherever it goes.
+                Way::Near | Way::Jump if target == at => fars.push(far),
+                Way::Lea(register) if inside && target > at => {
+                    // movsxd to, [register + 4 * index]: a table of jumps. Else it is constants.
+                    let m = step(b, next)?;
+                    let k = next + m.n;
+                    let near = byte(b, next + 2)?;
+                    let sib = if near >> 6 == 0 { k - 1 } else { k - 2 };
+                    let is_table = byte(b, next + 1)? == 0x63
+                        && byte(b, next)? & 0xf8 == 0x48
+                        && near & 7 == 4
+                        && near >> 6 < 2
+                        && sib == next + 3
+                        && byte(b, sib)? >> 6 == 2
+                        && (byte(b, sib)? & 7) + (byte(b, next)? & 1) * 8 == register;
+                    if is_table {
+                        if !tables.contains(&target) {
+                            tables.push(target);
+                        }
+                        stop = stop.min(target);
+                    } else {
+                        let start = target + AHEAD;
+                        if (start - at) % 16 != 0 || start >= end || pool != end && pool != start {
+                            return None;
+                        }
+                        pool = start;
+                        stop = stop.min(pool);
+                        leas.push(far);
+                    }
+                }
+                _ if inside && target > at => return None,
+                Way::Jump if s.field.is_some() => {
+                    jumps = Some(target);
+                    fars.push(far);
+                }
+                _ => fars.push(far),
+            }
+        }
+        i = next;
+    }
+    if shorts.contains(&end) {
+        traps = ends && pool == end;
+        stays |= !traps;
+    }
+    if shorts.iter().any(|x| *x != end && starts.binary_search(x).is_err()) {
+        return None;
+    }
+    // Tables follow the code, each up to the next one. A row is the distance from the table's start.
+    tables.sort_unstable();
+    let count = tables.len();
+    let mut t = 0;
+    while t < count {
+        let table = *tables.get(t)?;
+        let until = tables.get(t + 1).copied().unwrap_or(pool);
+        let mut row = table;
+        while row + 4 <= until && starts.binary_search(&to(row, table)?).is_ok() {
+            row += 4;
+        }
+        if row == table || until - row >= 16 || b.get(row..until)?.iter().any(|x| *x != FILL) {
+            return None;
+        }
+        code = row;
+        goes_on = false;
+        jumps = None;
+        t += 1;
+    }
+    // It goes on behind its last instruction, but nothing leads there on purpose: either that asks
+    // the system to end the thread, or this is no code at all, and leads nowhere.
+    if goes_on {
+        stays |= !fars.is_empty() && b.get(code - 2..code) != Some(&[0x0f, 0x05][..]);
+        code = end;
+        traps |= ends && pool == end;
+    }
+    let code = if traps { end + 1 } else { code };
+    let jumps = if traps { None } else { jumps };
+    Some(Function { at, size, code: code - at, fars, pool: pool - at, leas, jumps, stays })
+}
+
+/// The index of what is equal and comes first, for each of the keys.
+fn classes<T: Ord>(keys: &[T]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|a, b| keys[*a].cmp(&keys[*b]).then(a.cmp(b)));
+    let mut out = vec![0; keys.len()];
+    let mut first = 0;
+    for (i, x) in order.iter().enumerate() {
+        if i == 0 || keys[order[i - 1]] != keys[*x] {
+            first = *x;
+        }
+        out[*x] = first;
+    }
+    out
+}
+
+/// Where `x` is in `y`, at a multiple of `ALIGN`.
+fn inside(x: &[u8], y: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + x.len() <= y.len() {
+        if y.get(i..i + x.len()) == Some(x) {
+            return Some(i);
+        }
+        i += ALIGN;
+    }
+    None
+}
+
+/// All of `pools` in few bytes: one in another, or the end of one as the start of the next.
+fn overlap(mut pools: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    pools.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    for x in pools {
+        if !kept.iter().any(|y| inside(&x, y).is_some()) {
+            kept.push(x);
+        }
+    }
+    // By how much the end of `x` is the start of `y`.
+    let shared = |x: &[u8], y: &[u8], over: usize| {
+        let mut n = x.len().min(y.len()).saturating_sub(1) / ALIGN * ALIGN;
+        while n > over {
+            if (x.len() - n) % ALIGN == 0 && x.get(x.len() - n..) == y.get(..n) {
+                return n;
+            }
+            n -= ALIGN;
+        }
+        0
+    };
+    loop {
+        let (mut most, mut from, mut to) = (0, 0, 0);
+        for (i, x) in kept.iter().enumerate() {
+            for (j, y) in kept.iter().enumerate() {
+                let n = if i == j { 0 } else { shared(x, y, most) };
+                if n > most {
+                    (most, from, to) = (n, i, j);
+                }
+            }
+        }
+        if most == 0 {
+            return kept;
+        }
+        let y = std::mem::take(&mut kept[to]);
+        kept[from].extend_from_slice(&y[most..]);
+        kept.remove(to);
+    }
+}
+
+/// The rooms that are left. What comes goes to the end of the first with room, or to the start of the
+/// last one.
+#[derive(Drop)]
+struct Rooms(Vec<(usize, usize)>);
+
+impl Rooms {
+    fn place(&mut self, n: usize, align: usize) -> Option<usize> {
+        let count = self.0.len();
+        for (i, (from, to)) in self.0.iter_mut().enumerate() {
+            let up = i + 1 == count;
+            let at = if up { from.next_multiple_of(align) } else { to.saturating_sub(n) / align * align };
+            if at >= *from && at + n <= *to {
+                if up {
+                    *from = at + n;
+                } else {
+                    *to = at;
+                }
+                return Some(at);
+            }
+        }
+        None
+    }
+}
+
+fn put(out: &mut [u8], at: usize, bytes: &[u8]) -> Option<()> {
+    out.get_mut(at..at.checked_add(bytes.len())?)?.copy_from_slice(bytes);
+    Some(())
+}
+
+/// Where the packed code is.
+#[derive(Drop)]
+pub struct Code {
+    /// Where it ends.
+    pub stop: usize,
+    /// An address before that from which so many bytes are free.
+    pub free: (usize, usize),
+    /// What of it is at the end of the program's first page.
+    pub first: Vec<u8>,
+}
+
+/// The packed program. Its first page has room for code from `used` on.
+pub fn pack(b: &[u8], used: usize) -> Option<(Vec<u8>, Code)> {
+    let table = word(b, 40, 8)? as usize;
+    let (each, count) = (word(b, 58, 2)? as usize, word(b, 60, 2)? as usize);
+    let (mut symbols, mut relocations, mut others) = (None, None, Vec::new());
+    let (mut text, mut index, mut top) = (None, 0, 0);
+    for i in 0..count {
+        let s = table + i * each;
+        let kind = word(b, s + 4, 4)? as u32;
+        let flags = word(b, s + 8, 8)?;
+        let (address, at, size) = (word(b, s + 16, 8)? as usize, word(b, s + 24, 8)? as usize, word(b, s + 32, 8)? as usize);
+        if flags & SHF_ALLOC != 0 {
+            top = top.max(address + size);
+        }
+        if kind == SHT_SYMTAB {
+            symbols = Some((at, size));
+        } else if kind == SHT_RELA && flags & SHF_ALLOC != 0 {
+            if relocations.is_some() {
+                return None;
+            }
+            relocations = Some((at, size));
+        } else if flags & SHF_EXECINSTR != 0 {
+            // Only one, whose place in the file is its address.
+            if text.is_some() || address != at || at.checked_add(size)? > b.len() {
+                return None;
+            }
+            text = Some((at, at + size));
+            index = i;
+        } else if kind == SHT_PROGBITS && flags & SHF_ALLOC != 0 {
+            others.push((at, address, size));
+        }
+    }
+    let (start, end) = text?;
+    let (symbols, size) = symbols?;
+    let mut names: Vec<(usize, usize)> = Vec::new();
+    let mut s = symbols;
+    while s < symbols + size {
+        if word(b, s + 4, 1)? & 15 == STT_FUNC && word(b, s + 6, 2)? as usize == index {
+            names.push((word(b, s + 8, 8)? as usize, word(b, s + 16, 8)? as usize));
+        }
+        s += 24;
+    }
+    // Of names for the same address, the one with the most bytes counts.
+    names.sort_unstable();
+    let mut all: Vec<Function> = Vec::new();
+    // What is behind each function but the filling, and where that ends.
+    let mut tails: Vec<usize> = Vec::new();
+    for (i, (at, size)) in names.iter().copied().enumerate() {
+        let next = names.get(i + 1).map_or(end, |x| x.0);
+        if next == at {
+            continue;
+        }
+        let stop = at.checked_add(size)?;
+        if at < start || at % 16 != 0 || stop > next || size == 0 {
+            return None;
+        }
+        let behind = next.min((stop + 15) / 16 * 16);
+        if b.get(stop..behind)?.iter().any(|x| *x != FILL) {
+            return None;
+        }
+        let mut tail = next;
+        while tail > behind && b.get(tail - 1) == Some(&FILL) {
+            tail -= 1;
+        }
+        let mut f = read(b, at, size)?;
+        f.stays |= tail > behind;
+        tails.push(if tail > behind { tail } else { stop });
+        all.push(f);
+    }
+    if all.first()?.at != start {
+        return None;
+    }
+    let find = |v: usize| all.binary_search_by(|f| f.at.cmp(&v)).ok();
+    // Whatever may be a distance to a function, in what is not understood here.
+    let mut led = Vec::new();
+    for (f, tail) in all.iter().zip(&tails) {
+        others.push((f.at + f.size, f.at + f.size, *tail - (f.at + f.size)));
+    }
+    for (at, address, size) in others {
+        for i in 0..size.saturating_sub(7) {
+            let to = word(b, at + i, 8)?.wrapping_add((address + i) as u64);
+            if to < end as u64 {
+                led.extend(find(to as usize));
+            }
+        }
+    }
+    let mut stays: Vec<bool> = all.iter().map(|f| f.stays).collect();
+    for i in led {
+        stays[i] = true;
+    }
+    // What starts from outside the code, and from what stays.
+    let (at, size) = relocations?;
+    let mut outer = vec![24];
+    for r in (at..at + size).step_by(24) {
+        if (start..=end).contains(&(word(b, r + 16, 8)? as usize)) {
+            outer.push(r + 16);
+        }
+    }
+    let mut todo: Vec<usize> = Vec::new();
+    for at in &outer {
+        todo.push(find(word(b, *at, 8)? as usize)?);
+    }
+    todo.extend((0..all.len()).filter(|i| stays[*i]));
+    let mut lives = vec![false; all.len()];
+    while let Some(i) = todo.pop() {
+        if !std::mem::replace(&mut lives[i], true) {
+            for far in &all[i].fars {
+                match find(far.to) {
+                    Some(to) => todo.push(to),
+                    // Into the middle of the code: only of what stays, or behind it.
+                    None if far.to >= start && far.to <= end => {
+                        let k = all.partition_point(|f| f.at <= far.to) - 1;
+                        if !stays[k] || far.to > tails[k] {
+                            return None;
+                        }
+                    }
+                    None if far.to > top => return None,
+                    None => (),
+                }
+            }
+        }
+    }
+    // Functions are the same if their bytes are, but for distances, and these lead to the same.
+    // All that may be so are taken for the same first, then those apart that lead apart.
+    let mut keys: Vec<Vec<u8>> = Vec::new();
+    for (i, f) in all.iter().enumerate() {
+        let mut key = b.get(f.at..f.at + f.size)?.to_vec();
+        for far in f.fars.iter() {
+            put(&mut key, far.at, &[0; 4])?;
+        }
+        for far in f.fars.iter() {
+            key.extend_from_slice(&(far.at as u64).to_le_bytes());
+        }
+        if stays[i] {
+            key = (i as u64).to_le_bytes().to_vec();
+        }
+        keys.push(key);
+    }
+    let mut same = classes(&keys);
+    loop {
+        let mut keys: Vec<Vec<usize>> = Vec::new();
+        for (i, f) in all.iter().enumerate() {
+            let mut key = vec![same[i]];
+            for far in &f.fars {
+                key.push(if far.to == f.at { usize::MAX } else { find(far.to).map_or(far.to, |k| same[k]) });
+            }
+            keys.push(key);
+        }
+        let next = classes(&keys);
+        if next == same {
+            break;
+        }
+        same = next;
+    }
+    let mut keep: Vec<usize> = (0..all.len()).filter(|i| lives[*i] && !stays[*i]).map(|i| same[i]).collect();
+    keep.sort_unstable();
+    keep.dedup();
+    // Which one follows, for a function that ends with a jump to it.
+    let mut then: Vec<Option<usize>> = vec![None; all.len()];
+    let mut follows = vec![false; all.len()];
+    for i in &keep {
+        if let Some(to) = all[*i].jumps.and_then(find).map(|k| same[k]) {
+            let mut last = to;
+            while let Some(x) = then[last] {
+                last = x;
+            }
+            if !stays[to] && !follows[to] && last != *i {
+                then[*i] = Some(to);
+                follows[to] = true;
+            }
+        }
+    }
+    // The rooms between what stays, from the last one on.
+    let mut rooms = Rooms(Vec::new());
+    let mut out = b.to_vec();
+    put(&mut out, start, &vec![FILL; end - start])?;
+    let mut to = end;
+    for (i, f) in all.iter().enumerate().rev() {
+        if stays[i] {
+            rooms.0.push((tails[i], to));
+            to = f.at;
+            put(&mut out, f.at, b.get(f.at..tails[i])?)?;
+        }
+    }
+    rooms.0.push((start, to));
+    // The largest one comes late, and that at the end of the code last.
+    let last = rooms.0.remove(0);
+    if used < PAGE {
+        rooms.0.push((used, PAGE));
+    }
+    rooms.0.sort_by_key(|x| x.1 - x.0);
+    rooms.0.push(last);
+    let length = |i: usize| all[i].code - if then[i].is_some() { 5 } else { 0 };
+    // What moves as one: constants, or functions, of which this is the first one.
+    let mut place: Vec<usize> = all.iter().map(|f| f.at).collect();
+    let mut units: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    for i in keep.iter().rev().filter(|i| !follows[**i]) {
+        let mut n = 0;
+        let mut next = Some(*i);
+        while let Some(x) = next {
+            place[x] = n;
+            n += length(x);
+            next = then[x];
+        }
+        units.push((n, *i, Vec::new()));
+    }
+    let constants = |i: usize| b.get(all[i].at + all[i].pool..all[i].at + all[i].size);
+    let mut pools = Vec::new();
+    for i in &keep {
+        let x = constants(*i)?;
+        if !x.is_empty() {
+            pools.push(x.to_vec());
+        }
+    }
+    units.extend(overlap(pools).into_iter().map(|x| (x.len(), 0, x)));
+    // Large ones stay in order, small ones come last, by size: they fill the rooms that are left.
+    units.sort_by_key(|x| usize::MAX - if x.0 < SMALL { x.0 } else { SMALL });
+    let mut pools: Vec<(Vec<u8>, usize)> = Vec::new();
+    for (n, i, constants) in units {
+        if constants.is_empty() {
+            let at = rooms.place(n, 1)?;
+            let mut next = Some(i);
+            while let Some(x) = next {
+                place[x] += at;
+                next = then[x];
+            }
+        } else {
+            let at = rooms.place(n, ALIGN)?;
+            put(&mut out, at, &constants)?;
+            pools.push((constants, at));
+        }
+    }
+    let goes = |to: usize| find(to).map_or(to, |k| place[same[k]]);
+    for (i, f) in all.iter().enumerate() {
+        let moves = keep.binary_search(&i).is_ok();
+        if !moves && !stays[i] {
+            continue;
+        }
+        let at = place[i];
+        let n = if moves { length(i) } else { f.size };
+        let mut code = b.get(f.at..f.at + n)?.to_vec();
+        let mut lead = |far: &Far, to: usize| put(&mut code, far.at, &((to.wrapping_sub(at + far.end) & 0xffff_ffff) as u32).to_le_bytes());
+        for far in f.fars.iter().filter(|far| far.at < n) {
+            lead(far, if far.to == f.at { at } else { goes(far.to) })?;
+        }
+        if moves && !f.leas.is_empty() {
+            let x = constants(i)?;
+            let to = pools.iter().find_map(|(y, at)| Some(*at + inside(x, y)?))?;
+            for far in &f.leas {
+                lead(far, to - AHEAD)?;
+            }
+        }
+        put(&mut out, at, &code)?;
+    }
+    for at in outer {
+        let to = goes(word(b, at, 8)? as usize) as u64;
+        put(&mut out, at, &to.to_le_bytes())?;
+    }
+    let stop = rooms.0.pop()?.0;
+    let from = rooms.0.iter().find(|x| x.0 == used).map_or(PAGE, |x| x.1);
+    let (at, to) = rooms.0.iter().copied().filter(|x| x.0 >= start).max_by_key(|x| x.1 - x.0).unwrap_or((stop, stop));
+    let first = out.get(from..PAGE)?.to_vec();
+    out.get_mut(from..PAGE)?.copy_from_slice(b.get(from..PAGE)?);
+    Some((out, Code { stop, free: (at, to - at), first }))
+}

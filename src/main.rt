@@ -58,12 +58,22 @@ macro_rules! w {
 }
 
 /// A longer text, packed with `text::PAIRS`: for messages, of which there are many and that are
-/// seldom written. It is a piece for `cat!` and `put!`, and `t!("...").text()` is a `String`.
+/// seldom written, 5 bytes each in the code. It is a piece for `cat!` and `put!`, and `t!("...").text()` is a `String`.
+/// All are in one list (`TIGHT` in packed.rt), as each on its own would take 16 bytes or more there: run
+/// tools/text/pack.py after a change to one.
 macro_rules! t {
     ($text:literal) => {{
         const S: ([u8; 256], usize) = crate::text::squeeze($text);
-        const B: [u8; S.1] = crate::text::first(&S.0);
-        crate::text::Tight(&B)
+        const P: u32 = crate::text::place(crate::packed::TIGHT, &S.0, S.1);
+        crate::text::Tight(P)
+    }};
+}
+
+/// A piece as `t!` is, but not packed (`POOL` in packed.rt), for what each file has: it is written at once.
+macro_rules! p {
+    ($text:literal) => {{
+        const P: u32 = crate::text::place(crate::packed::POOL.as_bytes(), $text.as_bytes(), $text.len());
+        crate::text::Plain(P)
     }};
 }
 
@@ -89,9 +99,11 @@ mod csg;
 mod decimate;
 mod coat;
 mod export;
+mod fall;
 mod flat;
 mod files;
 mod inset;
+mod jpeg;
 mod lang;
 mod math;
 mod gauge;

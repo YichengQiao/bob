@@ -66,6 +66,25 @@ another way is a still in it. STL, OBJ and 3MF have frame 0. Each frame is a ful
 `bob spec anim` is the short reference. [examples/animation.pipe](../examples/animation.pipe)
 swings a pendulum while the camera circles.
 
+## Does Bob have physics?
+
+Yes. `drop(parts)` makes parts fall, hit, bounce, stack and roll. All other parts stand still and hold them:
+
+```
+bowl = revolve([(0,0),(0.09,0),(0.2,0.09),(0.24,0.16),(0.23,0.165),(0.185,0.1),(0.08,0.015),(0,0.015)])
+_apple = sphere(0.04) | mat("plastic", color="#a81820")
+inst(_apple, name="apple", at=[(0.05*(i%2), 0, 0.2+0.09*i) for i in range(8)])
+drop("apple")
+```
+
+As a still, this is a bowl with apples lying in it. With `render(frames=75, fps=30)` it is a film of the fall, and
+`--out f.glb` writes it as an animated GLB. `speed=` and `spin=` throw a part; `bounce=`, `friction=`, `density=` or
+`mass=` and `gravity=` say how it behaves (`bob spec drop`).
+
+Parts are rigid: they do not bend or break, but a wall of 200 bricks breaks into its bricks. There are no hinges, ropes, cloth or
+liquids. Parts moved by the script do not push falling ones. A hollow part that falls counts as closed. Up to 1,000 parts fall;
+200 boxes take one to two seconds to work out, lumpy shapes longer. Keep lengths in metres, or set `gravity=` to match.
+
 ## Does Bob have rigging and joints?
 
 Yes. `skeleton("biped"|"bird"|"quadruped", size)`, or your own list of bones, `pose()` turns the
@@ -162,7 +181,7 @@ models as the Linux program, byte for byte, and passes the other tests. A separa
 
 ## What are the system requirements?
 
-- One program of about 1.25 MB (1,249,792 bytes on Linux), no libraries to install and no extra data files.
+- One program of about 1.23 MB (1,232,658 bytes on Linux), no libraries to install and no extra data files.
 - Any 64-bit processor from Intel or AMD, or Apple Silicon. The usual programs need AVX2, which most processors
   since 2013 have, but not every Pentium, Celeron and Atom. For the others there are programs that end in `-noavx`:
   the same models and pictures, but pictures take about twice as long as on the same machine with AVX2.
@@ -198,13 +217,30 @@ mesh; each level turns every face into one quad per corner (4 per face on a quad
 and `surface_area`. The text report prints `V=` (vertices) and `F=` (faces). `bob inspect` on an
 STL counts triangles, because STL stores triangles.
 
+`tris` counts the evaluated part, not necessarily the triangles in the file. For instance, a
+GLB can use fewer triangles on a flat face, or add strands from `fur(export=true)`. Run
+`python3 bench/check_glb.py model.glb` on the export. For triangle lists it counts each mesh
+once, then once per node that uses it, across all nodes in the file. Two copies of the same
+mesh can therefore double the second count without changing the first.
+
 ## Can Bob import `.blend` files? What about OBJ and STL?
 
 `load("file.obj")` reads a mesh, and so it goes for STL, GLB, glTF, 3MF, PLY and OFF. `import()` is the
 same call. `yup=true` rotates a Y-up file into Bob's Z-up space; a GLB is turned without it.
 `load("file.glb", part="lid")` takes one part of a file, and `load("file.glb", parts=true)` on a line of
 its own adds all of them under their names. Colours and the other factors of a material come along,
-textures and animation do not.
+animation does not.
+
+A GLB or glTF brings its pictures too: colour, roughness and metal, normal map and glow, from the file itself or
+from beside it, with their wrap modes, `KHR_texture_transform` and `alphaMode`. They are in renders, in `--fast`,
+in `bob live` and in a GLB written again. A part has one material, so a file with several needs `parts=true` or
+`part=`; `load()` of all in one leaves the pictures out and says so. A new look by `mat()` (a name, `color=`,
+`texture=`, `rough_tex=` or `shader=`) takes them off. Left out, with one warning: WebP, and JPEG in
+CMYK (save them as PNG first), PNG with less than 8 bits or interlaced, and maps that lie on the part in another way
+than the first map of the material. Occlusion maps are not read.
+
+The alpha of a PNG, one of these or one of `texture=`, cuts holes for the camera, for light and for shadows: leaves,
+fences, lace. If much of it is in between, the picture is see-through there. The GLB gets `MASK` or `BLEND`.
 
 The vertex colours of a GLB or glTF (`COLOR_0`) come along too, times the colour of the material. A part
 has one material, so `parts=true`, which is also what `bob eval file.glb` and `convert` do, adds a mesh of

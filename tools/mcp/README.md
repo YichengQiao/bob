@@ -53,7 +53,7 @@ On macOS it also adds the usual Docker folders (`/usr/local/bin`, `/opt/homebrew
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `spec` | optional `topic` (one or more names, such as `gear thread`, or `materials`, `scene`, `anim`, `rig`, `sculta`, `fbx`, `cli`, `all`) | the language reference (`bob spec`), or what it says of these names |
-| `eval` | `script`, or `path` and `edits` ([below](#edits-a-script-is-sent-once)), optional `out` (list of `.glb`/`.stl`/`.obj`/`.3mf`/`.fbx`), optional `shapes` (FBX parameter values, e.g. `{"blink":1}`), `scene`, `merge` (a GLB of one mesh), `cwd`; for a batch `scripts`, `sets`, `out_dir`, `ext` (below) | a line of checks for every part, with any warnings (such as parts that almost touch); a batch returns a JSON line per model |
+| `eval` | `script`, or `path` and `edits` ([below](#edits-a-script-is-sent-once)), optional `out` (list of `.glb`/`.stl`/`.obj`/`.3mf`/`.fbx`), optional `shapes` (FBX parameter values, e.g. `{"blink":1}`), `scene`, `merge` (a GLB of one mesh), `cwd`; for a batch `scripts`, `sets`, `out_dir`, `ext` (below) | a line of checks for every part, with any warnings (such as parts that almost touch); after `edits`, only of the parts that changed; a batch returns a JSON line per model |
 | `render` | `script`, or `path` and `edits`, `out` (`.png`/`.gif`/`.y4m`), optional `preview`, `size` (`WxH`), `spp`, `frames`, `show`, `cwd` | the written paths, warnings, any leaky parts and, for PNG, the picture itself |
 | `live_preview` | `path` (`.pipe`), optional `script` (written to `path` first), `lan`, `stop`, `cwd` | the link of a [live 3D view](../live/README.md) that updates on every save, and whether the script built |
 | `inspect` | `path` (`.stl`/`.obj`), optional `cwd` | the checks for an existing mesh |
@@ -77,6 +77,19 @@ An agent also pays for what it writes, so `eval` and `render` take a `path` (`.p
 - `{"path": "mug.pipe"}` runs it as it is, for example to render what `eval` has checked.
 
 The file is the whole state: it can also be edited by hand, and `live_preview` of the same `path` shows each change.
+
+After `edits`, `eval` tells only of the parts that changed since the last `eval` of that file, so a part that was not
+meant to change stands out, and a long scene is not reported again each time:
+
+```
+- handle: F=290 WT=ok vol=0.006 bbox=[0.38,-0.05,0.18]..[0.66,0.05,0.82]
+gone: old_lid
+same checks as before: 40 parts
+```
+
+Errors, warnings and parts that leak come each time. The checks are compared exactly, not by the 4 digits shown, so a hole
+moved within a plate counts too. They do not cover colours and other material settings. `{"path": "mug.pipe"}` gives the
+whole report, as does the first `eval` after the server starts.
 
 ## Batches: many models in one call
 

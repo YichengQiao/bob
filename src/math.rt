@@ -173,6 +173,7 @@ pub fn clamp(a: Real, lo: Real, hi: Real) -> Real {
 
 pub const PI: Real = Real(3.141592653589793);
 
+#[inline(never)]
 pub fn deg(a: Real) -> Real {
     a * PI / 180.0
 }
@@ -501,6 +502,28 @@ pub fn cut_out<T>(v: &mut Vec<T>, i: usize) -> Option<T> {
     v.pop()
 }
 
+/// What `f` gives, by a call: for a closure that is used at several places.
+#[inline(never)]
+pub fn by<T>(f: &(impl Fn() -> T + Unconditional)) -> T {
+    f()
+}
+
+/// `clamp`, `fmin` and `fmax` by a call, for cold places.
+#[inline(never)]
+pub fn clamp_far(a: Real, lo: Real, hi: Real) -> Real {
+    clamp(a, lo, hi)
+}
+
+#[inline(never)]
+pub fn fmin_far(a: Real, b: Real) -> Real {
+    fmin(a, b)
+}
+
+#[inline(never)]
+pub fn fmax_far(a: Real, b: Real) -> Real {
+    fmax(a, b)
+}
+
 /// `vec![x]`, by a call.
 #[inline(never)]
 pub fn one<T>(x: T) -> Vec<T> {
@@ -513,6 +536,18 @@ pub fn one<T>(x: T) -> Vec<T> {
 #[inline(never)]
 pub fn room<T>(n: usize) -> Vec<T> {
     Vec::with_capacity(n)
+}
+
+/// A copy of a list, by a small loop: what the library makes for that takes 500 bytes for each type.
+#[inline(never)]
+pub fn copied<T: Copy>(v: &[T]) -> Vec<T> {
+    let mut out = room(v.len());
+    let (mut i, one) = (0, count(1));
+    while let Some(x) = v.get(i) {
+        let _ = out.push_within_capacity(*x);
+        i = i.wrapping_add(one);
+    }
+    out
 }
 
 /// `vec![v; n]`: one small loop instead of the standard library's zeroing paths.
@@ -539,8 +574,9 @@ pub fn lists(n: usize) -> Vec<Vec<u32>> {
 #[inline(never)]
 pub fn filled32(n: usize, v: u32) -> Vec<u32> {
     let mut out = room(n);
-    while out.len() < n {
-        out.push(v);
+    let (mut i, one) = (0, count(1));
+    while i < n && out.push_within_capacity(v).is_ok() {
+        i = i.wrapping_add(one);
     }
     out
 }
@@ -751,6 +787,13 @@ pub fn sort_dedup_u32(v: &mut Vec<u32>) {
 /// Does nothing, by a call: a loop with it is not unrolled or widened.
 #[inline(never)]
 pub fn calm() {}
+
+/// `n`, by a call: a loop that goes so often, or in such steps, is not written out either, and takes no
+/// longer for it. For loops that go often.
+#[inline(never)]
+pub fn count(n: usize) -> usize {
+    n
+}
 
 /// `b`, by a call: a loop that asks for what stays the same in it is not made twice, once for each
 /// answer.

@@ -655,7 +655,7 @@ r = skeleton([("a", (-1,0,0), (0,0,0)), ("b", (0,0,0), (1,0,0), "a")])
         want = None
         for kind, depth in ((2, 8), (6, 8), (2, 16), (6, 16), (3, 8)):
             for level in (0, 1, 9):
-                (self.dir / "t.png").write_bytes(png_bytes(9, 7, kind, depth, img, level))
+                (self.dir / "t.png").write_bytes(png_bytes(9, 7, kind, depth, img, level, 255))
                 got = self.render_y4m(self.quad_scene('texture="t.png"'))
                 want = want or got
                 self.assertEqual(got, want, (kind, depth, level))
@@ -664,7 +664,7 @@ r = skeleton([("a", (-1,0,0), (0,0,0)), ("b", (0,0,0), (1,0,0), "a")])
         (self.dir / "a.png").write_bytes(png_bytes(64, 48, 2, 8, noise, 9))
         (self.dir / "b.png").write_bytes(png_bytes(64, 48, 2, 8, noise, 0))
         self.assertEqual(self.render_y4m(self.quad_scene('texture="a.png"')), self.render_y4m(self.quad_scene('texture="b.png"')))
-        for kind in (0, 4):
+        for kind in (0, 4):  # and roughness has no holes, whatever its alpha
             (self.dir / "g.png").write_bytes(png_bytes(8, 8, kind, 8, lambda x, y: (102, 102, 102)))
             self.assertEqual(self.render_y4m(self.quad_scene('color=(1,1,1),rough_tex="g.png",metallic=1')),
                              self.render_y4m(self.quad_scene('color=(1,1,1),roughness=0.4,metallic=1')))
@@ -753,7 +753,7 @@ light("area",at=(3,0,3),look=(0,0,0),size=1,power=25)
         self.assertGreater(n[0], n[1])
 
 
-def png_bytes(w, h, kind, depth, rgb, level=6):
+def png_bytes(w, h, kind, depth, rgb, level=6, alpha=77):
     """A PNG of colour type `kind` that uses every row filter in turn."""
     pal = []
     ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[kind]
@@ -768,7 +768,7 @@ def png_bytes(w, h, kind, depth, rgb, level=6):
                     pal.append(c)
                 row.append(pal.index(c))
             else:
-                row += [*(c if ch > 2 else c[:1]), *([77] if ch % 2 == 0 else [])]
+                row += [*(c if ch > 2 else c[:1]), *([alpha] if ch % 2 == 0 else [])]
         row = bytes(b for v in row for b in ((v, 99) if depth == 16 else (v,)))
         f, out = y % 5, bytearray()
         for i, v in enumerate(row):

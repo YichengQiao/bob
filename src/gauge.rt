@@ -44,7 +44,7 @@ pub fn gap(a: &Mesh, b: &Mesh) -> Real {
     let ((al, ah), (bl, bh)) = (a.bbox(), b.bbox());
     if boxes_overlap(al, ah, bl, bh, rl(0.0)) {
         let both = boolean(a, b, Op::Intersect);
-        let least = fmin(al.to(ah), bl.to(bh));
+        let least = fmin_far(al.to(ah), bl.to(bh));
         let v = both.volume();
         let_go(both);
         if v > least * least * least * 1e-12 {

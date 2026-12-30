@@ -5,10 +5,11 @@
 //   shared by exactly two triangles that run it in opposite directions, so the surface encloses a
 //   volume with no gaps and no extra sheets.
 // - `glb` lays out a glTF binary container exactly as the glTF 2.0 specification says.
+// - `text` gives bytes as text just when they are UTF-8.
 
 #![targets("x86_64-linux")]
 
-ghost { from std.List use Mem, Nodup };
+ghost { from std.List use Mem, Nodup, Perm };
 
 // ------------------------------------------------------------------------------------------------
 // Closed solids
@@ -58,20 +59,69 @@ pub fn in_range(tris: &[[u32; 3]], vertex_count: u32) -> bool
     true
 }
 
-/// For each of `count` vertices, where the edges that leave it start in `sorted`, which is in
-/// increasing order. Only a hint: what `meets` finds with it is checked.
+/// Swaps two of the keys, where both are there.
 #[total]
-fn starts(sorted: &[u64], count: usize) -> Vec<usize> {
-    let mut out = Vec::new();
-    out.resize(count, 0);
-    let mut i = sorted.len();
-    while i > 0 {
-        i -= 1;
-        if let Some(at) = out.get_mut((sorted[i] / 4294967296) as usize) {
-            *at = i;
+fn trade(keys: &mut Vec<u64>, i: usize, j: usize)
+    ensures { Perm keys.old keys.new }
+{
+    if i < keys.len() && j < keys.len() {
+        keys.swap(i, j);
+    }
+}
+
+/// Puts edges between the first `count` vertices in increasing order, and gives for each vertex where those
+/// that leave it start then. Only that they stay the same edges is promised: `is_closed` checks the order.
+#[total]
+fn arrange(keys: &mut Vec<u64>, count: usize) -> Vec<usize>
+    ensures { Perm keys.old keys.new }
+{
+    let mut ends = Vec::new();
+    ends.resize(count, 0usize);
+    for key in keys.iter() {
+        if let Some(n) = ends.get_mut((*key / 4294967296) as usize) {
+            *n = (*n).wrapping_add(1);
         }
     }
-    out
+    let mut starts = Vec::new();
+    let (mut at, mut most) = (0usize, 0);
+    for n in &mut ends {
+        starts.push(at);
+        most = if *n > most { *n } else { most };
+        at = at.wrapping_add(*n);
+        *n = at;
+    }
+    // Each key goes to the next free place among those of its vertex.
+    let mut next = starts.clone();
+    let mut v = 0;
+    for _ in 0..keys.len().saturating_add(count) {
+        let (Some(at), Some(end)) = (next.get(v), ends.get(v)) else { break };
+        let i = *at;
+        if i >= *end || i >= keys.len() {
+            v += 1;
+            continue;
+        }
+        let of = (keys[i] / 4294967296) as usize;
+        if let Some(to) = next.get_mut(of) {
+            let j = *to;
+            *to = j.wrapping_add(1);
+            if of != v {
+                trade(keys, i, j);
+            }
+        }
+    }
+    // Then no key is farther from its place than the most that leave one vertex.
+    let mut gap = most / 8 + 2;
+    while gap > 1 {
+        gap = gap / 3 + 1;
+        for i in gap..keys.len() {
+            let mut j = i;
+            while j >= gap && j < keys.len() && keys[j - gap] > keys[j] {
+                trade(keys, j - gap, j);
+                j -= gap;
+            }
+        }
+    }
+    starts
 }
 
 /// Whether the edge at `next[v]` is `key`, an edge that leaves v; the next call looks one further.
@@ -105,16 +155,15 @@ pub fn is_closed(tris: &[[u32; 3]], vertex_count: u32) -> bool
         return false;
     }
     let mut keys = edges(tris);
-    keys.sort_unstable();
-    // In increasing order, a repeat would sit next to itself.
+    let mut next = arrange(&mut keys, vertex_count as usize);
+    // So no edge is there twice.
     let mut i = 1;
     while i < keys.len() {
-        if keys[i - 1] == keys[i] {
+        if keys[i - 1] >= keys[i] {
             return false;
         }
         i += 1;
     }
-    let mut next = starts(&keys, vertex_count as usize);
     let mut j = 0;
     while j < keys.len() {
         let back = flip(keys[j]);
@@ -179,4 +228,29 @@ pub fn glb(mut json: Vec<u8>, mut bin: Vec<u8>) -> Option<Vec<u8>>
     push_u32(&mut out, 0x004E4942); // "BIN\0"
     out.extend_from_slice(&bin);
     Some(out)
+}
+
+// ------------------------------------------------------------------------------------------------
+// Text
+
+/// The same bytes as text, or `None` if they are not UTF-8. The standard library's `from_utf8` is quicker where few
+/// characters are ASCII, but brings a table of 2 KB.
+#[total]
+#[inline(never)]
+pub fn text(bytes: &[u8]) -> Option<&str>
+    ensures { elim result [ Some t ↦ specs.IsUtf8 bytes.now × (t.now ≡ bytes.now) | None ↦ ¬ (specs.IsUtf8 bytes.now) ] }
+{
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 0x80 {
+            i += 1;
+            continue;
+        }
+        let rest = bytes.split_at(i).1;
+        match std::str::first_char(rest) {
+            Ok(c) => i += c.len_utf8(),
+            Err(_) => return None,
+        }
+    }
+    Some(unsafe { std::str::from_utf8_unchecked(bytes) })
 }

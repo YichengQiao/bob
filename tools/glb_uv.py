@@ -171,8 +171,13 @@ def places(doc):
     world, todo = {}, [(i, IDENTITY) for i in set(range(len(nodes))) - {c for n in nodes for c in n.get('children', [])}]
     while todo:
         i, up = todo.pop()
-        world[i] = times(up, node_matrix(nodes[i]))
-        todo.extend((c, world[i]) for c in nodes[i].get('children', []))
+        node = nodes[i]
+        # glTF nodes with no local transform inherit their parent matrix unchanged.
+        if node.keys().isdisjoint(('matrix', 'translation', 'rotation', 'scale')):
+            world[i] = up
+        else:
+            world[i] = times(up, node_matrix(node))
+        todo.extend((c, world[i]) for c in node.get('children', []))
     rest = node_matrix({'scale': [script_unit(doc)] * 3})
     out = [{} for _ in doc.get('meshes', [])]
     for i, node in enumerate(nodes):

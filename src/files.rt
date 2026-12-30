@@ -101,7 +101,7 @@ impl<'a> Piece for Step<'a> {
         put!(*out, '\'');
         for c in self.0.chars() {
             if c >= ' ' && c < '\u{7f}' {
-                put!(*out, if c == '\'' { "'" } else if c == '\\' { "\\" } else { "" }, c);
+                put!(*out, if c == '\'' { t!("'") } else if c == '\\' { t!("\\") } else { t!("") }, c);
             } else {
                 put!(*out, w!("\\X4\\"));
                 for k in 0..4u32 {
@@ -206,7 +206,7 @@ impl<'a> Fill<'a> {
             b'a' | b'b' | b'c' => put!(self.out, *self.ids.at((c & 31).minus(1) as usize)),
             b'&' => {
                 for (i, k) in self.list.iter().enumerate() {
-                    put!(self.out, if i > 0 { ",#" } else { "#" }, *k);
+                    put!(self.out, if i > 0 { t!(",#") } else { t!("#") }, *k);
                 }
                 self.list.clear();
             }
@@ -673,6 +673,7 @@ impl<'a> Fill<'a> {
         }
         let mut roots = Vec::new();
         for r in 0..size.len() {
+            crate::math::calm();
             self.open(g.plus(r));
             if !self.list.is_empty() {
                 let k = self.put(SHELL, 0);
@@ -923,7 +924,7 @@ pub fn write(to: usize, parts: &Vec<(&str, &Mesh)>, unit: &str) -> Result<Vec<u8
         return Err(m!("nothing to draw").fail());
     }
     if to == 13 {
-        put!(f.out, w!("model.usda\u{1}"));
+        put!(f.out, t!("model.usda\u{1}"));
     }
     if to == 4 || to == 5 {
         f.step();

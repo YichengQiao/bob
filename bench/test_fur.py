@@ -156,6 +156,14 @@ _arm = cyl(0.03, 0.2, z0=0, segs=16) | remesh(0.012) | mat("coat", color=(0.8,0.
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("'export' must be 0 to 100000", evaluate(BALL + " | fur(export=1e6)\n").stderr)
 
+    def test_strands_in_files_are_the_same_in_a_script_of_a_film(self):
+        fur = 'ball = cyl(0.03, 0.2, z0=0, segs=16) | fur(length=0.02, export=100)\n'
+        with TemporaryDirectory() as d:
+            for name, more in (("a", ""), ("b", "render(frames=3, fps=3)\n")):
+                r = evaluate(fur + more, "--out", Path(d) / f"{name}.stl")
+                self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((Path(d) / "a.stl").read_bytes(), (Path(d) / "b.stl").read_bytes())
+
     def test_strands_in_files_bend_with_the_part(self):
         arm = '''
 rig = skeleton([("upper",(0,0,0),(0,0,0.1)), ("lower",(0,0,0.1),(0,0,0.2),"upper")])

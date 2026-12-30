@@ -1,0 +1,10 @@
+# Fifty apples fall into a bowl. Without the first line this is a still in which they lie.
+render(frames=75, fps=30)
+bowl = revolve([(0,0),(0.09,0),(0.2,0.09),(0.24,0.16),(0.23,0.165),(0.185,0.1),(0.08,0.015),(0,0.015)], segs=64)
+  | smooth(40) | mat("ceramic", color="#e8e4da")
+_apple = revolve([(0,0.03),(0.012,0.034),(0.03,0.032),(0.04,0.012),(0.036,-0.012),(0.022,-0.033),(0.01,-0.036),(0,-0.03)], segs=24)
+  | smooth(60) | mat("lacquer", color="#a81820")
+inst(_apple, name="apple", at=[(0.09*(i%3-1), 0.09*(i//3%3-1), 0.3+0.1*(i//9)) for i in range(50)],
+  rot=[(360*rand(i), 360*rand(i,1), 0) for i in range(50)])
+drop("apple", friction=0.6)
+camera((0.9,-1.2,0.8), (0,0,0.12), fov=35)

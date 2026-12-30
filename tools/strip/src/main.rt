@@ -6,19 +6,30 @@
 //   the rest of its memory with zeros.
 // - The page of the table of relocations, when the table fits behind the headers: see `join`.
 // - The writable data, which are nearly all zeros, when what they hold fits there too: see `sow`.
+// - The table of relocations but for a number each, and the last page of the constants, when all of
+//   that fits there: see `fold`.
+// - The gaps between functions, and those of them that are there twice: see `pack`.
 
 #![targets("x86_64-linux")]
 
+mod pack;
+
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
+const PT_NOTE: u32 = 4;
 const PT_PHDR: u32 = 6;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
+const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
 const SHT_NOBITS: u32 = 8;
+const DT_HASH: u64 = 4;
+const DT_STRTAB: u64 = 5;
+const DT_SYMTAB: u64 = 6;
 const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
+const R_X86_64_RELATIVE: u64 = 8;
 const PAGE: usize = 4096;
 /// The bytes of a program header.
 const SEGMENT: usize = 56;
@@ -45,10 +56,27 @@ fn set(b: &mut Vec<u8>, at: usize, n: usize, v: u64) {
 }
 
 /// The stripped copy, or why there is none.
-fn strip(mut b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+fn strip(b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     if b.len() < 64 || b.get(0..6) != Some(&[0x7f, b'E', b'L', b'F', 2, 1][..]) {
         return Err("not a 64-bit little-endian ELF file");
     }
+    let Some((packed, code)) = pack::pack(&b, PAGE) else {
+        return Ok(trim(b, None)?.0);
+    };
+    let (out, used) = trim(packed, Some(code))?;
+    // Again, with the room that is left in the first page, now that this is known.
+    if let Some((packed, code)) = pack::pack(&b, used) {
+        let (less, again) = trim(packed, Some(code))?;
+        if again == used && less.len() < out.len() {
+            return Ok(less);
+        }
+    }
+    Ok(out)
+}
+
+/// What is left of the program `b`, whose functions may be packed, and how many bytes `fold` writes
+/// into the first page, or a whole page if it does nothing.
+fn trim(mut b: Vec<u8>, packed: Option<pack::Code>) -> Result<(Vec<u8>, usize), &'static str> {
     let bad = "malformed program headers";
     let phoff = word(&b, 32, 8).ok_or(bad)? as usize;
     let phentsize = word(&b, 54, 2).ok_or(bad)? as usize;
@@ -58,6 +86,7 @@ fn strip(mut b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     let mut last: Option<usize> = None;
     // The bytes of the section with the code; 0 if there are more.
     let mut code: Option<usize> = None;
+    let mut rest: Option<usize> = None;
     let mut i = 0;
     while i < phnum {
         let h = phoff + i * phentsize;
@@ -94,6 +123,10 @@ fn strip(mut b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
                 let start = word(&b, s + 24, 8).ok_or(bad)? as usize;
                 let size = word(&b, s + 32, 8).ok_or(bad)?;
                 let stop = start.checked_add(size as usize).ok_or(bad)?;
+                // The constants end where the last section before the code does.
+                if sflags & SHF_ALLOC != 0 && code.is_none() && kind != SHT_NOBITS {
+                    rest = if sflags & (SHF_EXECINSTR | SHF_WRITE) == 0 { Some(stop) } else { rest };
+                }
                 if sflags & SHF_EXECINSTR != 0 {
                     code = if code.is_none() { Some(size as usize) } else { Some(0) };
                 }
@@ -110,12 +143,30 @@ fn strip(mut b: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         }
     }
     b.truncate(end);
+    if let Some(rest) = rest {
+        // What fills up the last page of the constants is not theirs: `fold` need not keep it.
+        let mut i = rest;
+        while i % PAGE != 0 {
+            set(&mut b, i, 1, 0);
+            i += 1;
+        }
+    }
     // No section headers: e_shoff, e_shnum and e_shstrndx are 0.
     set(&mut b, 40, 8, 0);
     set(&mut b, 60, 2, 0);
     set(&mut b, 62, 2, 0);
     let b = join(&b).unwrap_or(b);
-    Ok(code.and_then(|n| sow(&b, n)).unwrap_or(b))
+    let Some(size) = code else {
+        return Ok((b, PAGE));
+    };
+    // Packed code that is the first page's can go nowhere else.
+    if let Some(out) = fold(&b, size, &packed) {
+        return Ok(out);
+    }
+    match packed {
+        Some(x) if !x.first.is_empty() => Err("the first page has no room"),
+        _ => Ok((sow(&b, size).unwrap_or(b), PAGE)),
+    }
 }
 
 /// The same program in one page less, if it is laid out as Rattle's linker does: a page of headers
@@ -229,24 +280,7 @@ fn join(b: &[u8]) -> Option<Vec<u8>> {
 /// a list of pairs of bytes: how many zeros to pass over, and what comes then. The file ends with
 /// the last byte of the code, which is `size` bytes. The first page has to be executable for this.
 fn sow(b: &[u8], size: usize) -> Option<Vec<u8>> {
-    let phoff = word(b, 32, 8)? as usize;
-    let phnum = word(b, 56, 2)? as usize;
-    if word(b, 54, 2)? as usize != SEGMENT {
-        return None;
-    }
-    let mut loads = Vec::new();
-    let mut i = 0;
-    while i < phnum {
-        let h = phoff + i * SEGMENT;
-        if word(b, h, 4)? as u32 == PT_LOAD {
-            loads.push(h);
-        }
-        i += 1;
-    }
-    let (first, code, data) = match loads.as_slice() {
-        [first, _, code, data] => (*first, *code, *data),
-        _ => return None,
-    };
+    let [first, _, code, data] = loads(b)?;
     let start = word(b, data + 8, 8)? as usize;
     let from = word(b, code + 8, 8)? as usize;
     let pages = start.checked_sub(from)?;
@@ -316,6 +350,283 @@ fn sow(b: &[u8], size: usize) -> Option<Vec<u8>> {
     set(&mut out, code + 40, 8, size as u64);
     out.truncate(from + size);
     Some(out)
+}
+
+/// The segments that the loader maps, by the places of their headers, if they are four: the headers,
+/// constants, the code, the data.
+fn loads(b: &[u8]) -> Option<[usize; 4]> {
+    let phoff = word(b, 32, 8)? as usize;
+    let phnum = word(b, 56, 2)? as usize;
+    if word(b, 54, 2)? as usize != SEGMENT {
+        return None;
+    }
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < phnum {
+        let h = phoff + i * SEGMENT;
+        if word(b, h, 4)? as u32 == PT_LOAD {
+            found.push(h);
+        }
+        i += 1;
+    }
+    match found.as_slice() {
+        [a, b, c, d] => Some([*a, *b, *c, *d]),
+        _ => None,
+    }
+}
+
+/// Adds to `out` what `b` holds: how many zeros to pass over, how many bytes come then, and these,
+/// again and again, up to a round without bytes. What is not told are zeros.
+fn runs(b: &[u8], out: &mut Vec<u8>) {
+    let zeros = |at: usize, most: usize| {
+        let mut n = 0;
+        while n < most && b.get(at + n) == Some(&0) {
+            n += 1;
+        }
+        n
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let skip = zeros(i, 255);
+        i += skip;
+        // Three zeros are worth a round of their own.
+        let from = i;
+        while i < b.len() && i - from < 255 && (zeros(i, 3) < 3 || skip == 255 && i == from) {
+            i += 1;
+        }
+        if i == from {
+            break;
+        }
+        out.push((skip & 0xff) as u8);
+        out.push(((i - from) & 0xff) as u8);
+        out.extend_from_slice(b.get(from..i).unwrap_or(&[]));
+    }
+    out.push(0);
+    out.push(0);
+}
+
+/// What `sow` does, and more, for what `join` made: of the table of relocations one number each is
+/// left, and the last page of the constants, if it is not a full one, moves behind the headers too.
+/// The loader makes that page of zeros, and the program starts at what fills it, takes away the
+/// right to write to it, fills the data, relocates, and goes on where it began before, with a table
+/// of relocations that is empty. Packed code ends early, may be in the first page too, and loses whole
+/// pages of what is free: what is before and behind these are segments of their own. Tells how many
+/// bytes the first page has but for code.
+fn fold(b: &[u8], size: usize, packed: &Option<pack::Code>) -> Option<(Vec<u8>, usize)> {
+    let phoff = word(b, 32, 8)? as usize;
+    let phnum = word(b, 56, 2)? as usize;
+    let [first, still, code, data] = loads(b)?;
+    let at = |h: usize| Some((word(b, h + 8, 8)? as usize, word(b, h + 16, 8)? as usize, word(b, h + 32, 8)? as usize));
+    let (zero, base, used) = at(first)?;
+    let (still_at, still_to, still_n) = at(still)?;
+    let (code_at, code_to, code_n) = at(code)?;
+    let (data_at, data_to, data_n) = at(data)?;
+    // One after the other in the file, in whole pages, the headers in the first one.
+    if zero != 0
+        || base != 0
+        || used > PAGE
+        || still_at != PAGE
+        || still_n % PAGE != 0
+        || still_n < 2 * PAGE
+        || still_at + still_n != code_at
+        || still_to + still_n != code_to
+        || code_at + code_n != data_at
+        || size > code_n
+        || code_n - size >= PAGE
+        || data_at + data_n != b.len()
+        || data_to % PAGE != 0
+        || word(b, code + 4, 4)? as u32 & (PF_X | PF_W) != PF_X
+        || word(b, data + 4, 4)? as u32 & PF_W == 0
+    {
+        return None;
+    }
+    // The table of relocations, and where the dynamic segment is.
+    let (mut dynamic, mut end) = (0, 0);
+    let mut i = 0;
+    while i < phnum {
+        let h = phoff + i * SEGMENT;
+        if word(b, h, 4)? as u32 == PT_DYNAMIC {
+            dynamic = word(b, h + 8, 8)? as usize;
+            end = dynamic.checked_add(word(b, h + 32, 8)? as usize)?;
+        }
+        i += 1;
+    }
+    let (mut table, mut bytes) = (0, 0);
+    let mut out = b.get(..end)?.to_vec();
+    let heads = phoff + phnum * SEGMENT;
+    // What is between the headers and that moves behind it, so that there is room for one more.
+    let between = b.get(heads..dynamic)?;
+    // The one byte of the empty table of names stays before it, a zero.
+    let to = end.checked_add(16)? / 16 * 16;
+    let goes = |v: usize| if v >= heads && v < dynamic { v - heads + to } else { v };
+    let mut d = dynamic;
+    while d < end {
+        let value = word(b, d + 8, 8)? as usize;
+        match word(b, d, 8)? {
+            DT_RELA => {
+                table = value;
+                set(&mut out, d + 8, 8, to as u64);
+            }
+            DT_RELASZ => {
+                bytes = value;
+                set(&mut out, d + 8, 8, 0);
+            }
+            DT_HASH | DT_STRTAB | DT_SYMTAB => set(&mut out, d + 8, 8, goes(value) as u64),
+            _ => (),
+        }
+        d += 16;
+    }
+    if table < end || table + bytes != used || bytes % 24 != 0 || heads % 8 != to % 8 || between.is_empty() {
+        return None;
+    }
+    // A number for each relocation: in the lower 21 bits what it points to, above that how many words
+    // it is after the end of the last one.
+    let mut list: Vec<u8> = Vec::new();
+    let mut next = data_to;
+    let mut r = table;
+    while r < used {
+        let (place, kind, target) = (word(b, r, 8)? as usize, word(b, r + 8, 8)?, word(b, r + 16, 8)?);
+        let gap = place.checked_sub(next)?;
+        if kind != R_X86_64_RELATIVE || gap % 8 != 0 || gap / 8 >= 1 << 11 || target >= 1 << 21 || place + 8 > data_to + word(b, data + 40, 8)? as usize {
+            return None;
+        }
+        let v = target | (gap as u64 / 8) << 21;
+        list.extend_from_slice(&[(v & 0xff) as u8, (v >> 8 & 0xff) as u8, (v >> 16 & 0xff) as u8, (v >> 24 & 0xff) as u8]);
+        next = place + 8;
+        r += 24;
+    }
+    let count = bytes / 24;
+    // The instructions that name the table, now from its start to its start.
+    let (mut size, mut before, mut gap) = (size, 0, 0);
+    if let Some(x) = packed {
+        size = size.min(x.stop.checked_sub(code_to)?);
+        before = x.free.0.saturating_sub(code_to);
+        gap = x.free.1 / PAGE * PAGE;
+    }
+    let text = b.get(code_at..code_at + size)?;
+    let (mut found, mut i) = (0, 0);
+    let mut empty = 0;
+    while i + 14 <= text.len() {
+        if text.get(i..i + 3) == Some(&[0x48, 0x8d, 0x35][..]) && text.get(i + 7..i + 10) == Some(&[0x48, 0x8d, 0x3d][..]) {
+            let goes = |i: usize| Some((word(text, i + 3, 4)? as u32).wrapping_add((code_to + i + 7) as u32) as usize);
+            if goes(i)? == table && goes(i + 7)? == table + bytes {
+                empty = i + 10;
+                found += 1;
+            }
+        }
+        i += 1;
+    }
+    if found != 1 || count == 0 {
+        return None;
+    }
+    // The last page of the constants, and the data.
+    let last = still_at + still_n - PAGE;
+    let page = still_to + still_n - PAGE;
+    let mut filled: Vec<u8> = Vec::new();
+    runs(b.get(last..last + PAGE)?, &mut filled);
+    runs(b.get(data_at..)?, &mut filled);
+    // Fills what is at rdi: `xor eax, eax; lodsb; add rdi, rax; lodsb; xchg eax, ecx; jrcxz end; rep
+    // movsb; jmp again; end: ret`.
+    let fill = [0x31, 0xc0, 0xac, 0x48, 0x01, 0xc7, 0xac, 0x91, 0xe3, 0x04, 0xf3, 0xa4, 0xeb, 0xf2, 0xc3];
+    let from = to + between.len() + 15 & !15;
+    let mut more = vec![
+        0x31, 0xc9, // xor ecx, ecx
+        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + list]
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + page]
+        0xe8, 0, 0, 0, 0, // call fill
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + data]
+        0xe8, 0, 0, 0, 0, // call fill
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + data]
+        0x48, 0x8d, 0x15, 0, 0, 0, 0, // lea rdx, [rip + 0]
+        0xb9, 0, 0, 0, 0, // mov ecx, count
+        0xad, // again: lodsd
+        0x89, 0xc3, // mov ebx, eax
+        0xc1, 0xeb, 0x15, // shr ebx, 21
+        0x25, 0xff, 0xff, 0x1f, 0x00, // and eax, 0x1fffff
+        0x48, 0x8d, 0x3c, 0xdf, // lea rdi, [rdi + 8 * rbx]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0x48, 0xab, // stosq
+        0xe2, 0xea, // loop again
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + page]
+        0xbe, 0x00, 0x10, 0, 0, // mov esi, 4096
+        0x6a, 0x01, 0x5a, // push 1; pop rdx: to be read
+        0x6a, 0x0a, 0x58, // push 10; pop rax: mprotect
+        0x0f, 0x05, // syscall
+        0xe9, 0, 0, 0, 0, // jmp to where it began
+    ];
+    let own = more.len();
+    // Each number that is counted from the end of its instruction.
+    let tail = from + own;
+    for (i, to) in [(5, tail + fill.len()), (12, page), (17, tail), (24, data_to), (29, tail), (36, data_to), (43, 0), (77, page), (own - 4, word(b, 24, 8)? as usize)] {
+        set(&mut more, i, 4, (to as u64).wrapping_sub((from + i + 4) as u64) & 0xffff_ffff);
+    }
+    set(&mut more, 48, 4, count as u64);
+    more.extend_from_slice(&fill);
+    more.append(&mut filled);
+    more.append(&mut list);
+    let total = from + more.len();
+    let first_page = packed.as_ref().map_or(&[][..], |x| x.first.as_slice());
+    if total + first_page.len() > PAGE {
+        return None;
+    }
+    out.resize(to, 0);
+    out.extend_from_slice(between);
+    out.resize(from, 0);
+    out.append(&mut more);
+    // Code is at the end of the page.
+    out.resize(PAGE - first_page.len(), 0);
+    out.extend_from_slice(first_page);
+    out.extend_from_slice(b.get(still_at..last)?);
+    out.extend_from_slice(text);
+    set(&mut out, last + empty, 4, (word(text, empty, 4)?).wrapping_sub(bytes as u64) & 0xffff_ffff);
+    set(&mut out, 24, 8, from as u64);
+    if before + gap >= size {
+        return None;
+    }
+    out.drain(last + before..last + before + gap);
+    // The headers, with one for the page behind that of the constants, and one for the code behind
+    // what it loses. Nothing reads the note.
+    let mut h = phoff;
+    let mut i = 0;
+    while i < phnum {
+        let old = phoff + i * SEGMENT;
+        let kind = word(b, old, 4)? as u32;
+        let flags = word(b, old + 4, 4)?;
+        let (offset, address, n) = at(old)?;
+        let memory = word(b, old + 40, 8)?;
+        let mut put = |flags: u64, offset: usize, address: usize, n: usize, memory: u64| {
+            set(&mut out, h, 4, kind as u64);
+            set(&mut out, h + 4, 4, flags);
+            for (k, v) in [(8, offset), (16, address), (24, address), (32, n)] {
+                set(&mut out, h + k, 8, v as u64);
+            }
+            set(&mut out, h + 40, 8, memory);
+            let align = word(b, old + 48, 8).unwrap_or(0);
+            set(&mut out, h + 48, 8, align);
+            h += SEGMENT;
+        };
+        if old == first {
+            let n = if first_page.is_empty() { total } else { PAGE };
+            put(flags | PF_X as u64, 0, 0, n, n as u64);
+        } else if old == still {
+            put(flags, PAGE, still_to, still_n - PAGE, (still_n - PAGE) as u64);
+            put(flags | PF_W as u64, 0, page, 0, PAGE as u64);
+        } else if old == code {
+            if gap > 0 && before > 0 {
+                put(flags, last, code_to, before, before as u64);
+            }
+            let rest = if gap > 0 { before + gap } else { 0 };
+            put(flags, last + rest - gap, code_to + rest, size - rest, (size - rest) as u64);
+        } else if old == data {
+            put(flags, 0, data_to, 0, memory);
+        } else if kind != PT_NOTE {
+            put(flags, goes(offset), goes(address), n, memory);
+        }
+        i += 1;
+    }
+    set(&mut out, 56, 2, (h - phoff) as u64 / SEGMENT as u64);
+    // The dynamic segment follows.
+    if h > dynamic { None } else { Some((out, total)) }
 }
 
 #[unconfined]

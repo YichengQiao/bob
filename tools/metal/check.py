@@ -170,6 +170,7 @@ FIELD_EXEMPT = {
     "Ctx.spots": "the shaders follow every path to its end",
     "Ctx.known": "goes with Ctx.spots",
     "Ctx.part": "how the CPU adds up the moments of motion blur",
+    "Ctx.film": "how the CPU orders what it keeps between the pictures of a film",
     "Env.w": "the HDRI image's own width",
     "Env.h": "the HDRI image's own height",
     "Env.img": "the HDRI is the last image",
@@ -179,6 +180,9 @@ FIELD_EXEMPT = {
 # Fields Metal does not handle yet. Each pending entry is reported and does not fail.
 FIELD_PENDING = {
     "Material.more": "fur (Ctx.hair) stops with an error that says to use --cpu; UVs go via ctx.edges and negative tscale, bones are only exported, and where bind() and rot() took the part reaches Metal as Material.rest",
+    "Material.ti": "ti[5], the glow picture of a loaded model: auto.rs gives such scenes to the CPU",
+    "Material.gl": "a loaded model's own pictures: auto.rs gives such scenes to the CPU",
+    "Material.cut": "holes in pictures: auto.rs gives such scenes to the CPU",
 }
 
 

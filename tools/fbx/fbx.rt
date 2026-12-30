@@ -164,14 +164,19 @@ fn geometry(f: &mut File, id: u64, name: &str, mesh: &Mesh, pivot: V3, cm: Real,
 // machine's absolute input paths. Reuse an image and texture for every
 // occurrence of that map and colour space.
 fn texture(f: &mut File, im: &Img, color: bool) -> u64 {
-    let mut pixels = room(im.w.times(im.h).times(3));
+    // The alpha is in the top bits, if some of it is not 255.
+    let n = if color && im.cut > 0 { 4 } else { 3 };
+    let mut pixels = room(im.w.times(im.h).times(n));
     for i in 0..im.w.times(im.h) {
         let p = im.at(i);
         for x in [p.x, p.y, p.z] {
             pixels.put(export::level(x, color));
         }
+        if n == 4 {
+            pixels.put((*im.raw.at(i) >> 24) as u8);
+        }
     }
-    let png = export::png(im.w, im.h, 3, &pixels);
+    let png = export::png(im.w, im.h, n, &pixels);
     let mut hash = 0u64;
     for b in &png {
         hash = (hash ^ *b as u64).wrapping_mul(1099511628211);
@@ -235,12 +240,12 @@ fn material(f: &mut File, node: u64, name: &str, m: &Material, images: &Vec<(u8,
     f.end(p);
     f.end(a);
     f.link(id, node, "");
-    for (i, prop) in ["DiffuseColor", "ShininessExponent", "Bump", "ClearCoat", "NormalMap"].iter().enumerate() {
+    for (i, prop) in ["DiffuseColor", "ShininessExponent", "Bump", "ClearCoat", "NormalMap", "EmissiveColor"].iter().enumerate() {
         let ti = *m.ti.at(i);
         if ti == 0 {
             continue;
         }
-        let color = i == 0;
+        let color = i == 0 || i == 5;
         let tex = match textures.iter().find(|t| t.0 == ti && t.1 == color) {
             Some(t) => t.2,
             None => {
@@ -251,8 +256,11 @@ fn material(f: &mut File, node: u64, name: &str, m: &Material, images: &Vec<(u8,
             }
         };
         f.link(tex, id, *prop);
-        if color && m.emissive.max_comp() > rl(0.0) {
+        if i == 0 && m.gl == 0 && m.emissive.max_comp() > rl(0.0) {
             f.link(tex, id, "EmissiveColor");
+        }
+        if i == 0 && images.iter().any(|t| t.0 == ti && t.1 && t.2.cut > 0) {
+            f.link(tex, id, "TransparencyFactor");
         }
     }
     id
@@ -484,7 +492,7 @@ pub fn write(parts: &Vec<(&str, &Mesh)>, sc: &Scene, takes: &Vec<Take>, spans: &
         // Use the same safe-to-share placements as GLB. Keep world-space
         // geometry for animated parts, shape targets and box-projected maps.
         let copy = if bound || !own || !t.path.is_empty() || tracks.at(i).has_shapes() ||
-            (part.mat.ti != [0; 5] && part.mat.uv().is_empty()) {
+            (part.mat.ti != [0; 6] && part.mat.uv().is_empty()) {
             None
         } else {
             instances.and_then(|v| v.placements.at(n_own.minus(1)).as_ref())

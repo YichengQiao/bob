@@ -55,6 +55,9 @@ if ! python3 bench/test_dense_cuts.py; then status=1; fi
 echo "== 2D sketches (bench/test_sketch.py)"
 if ! python3 bench/test_sketch.py; then status=1; fi
 
+echo "== parts that fall (bench/test_physics.py)"
+if ! python3 bench/test_physics.py; then status=1; fi
+
 echo "== unwrap UVs (bench/test_unwrap.py)"
 if ! python3 bench/test_unwrap.py; then status=1; fi
 

@@ -67,7 +67,7 @@ glass, subsurface scattering, procedural materials, photo textures (boxed or by 
 including `normal_tex` and `clearcoat_tex`) and HDR environments. The GPU
 also runs the guided denoiser, bloom, lens effects and tone mapping. Samples are accumulated in
 batches and large frames are split into tiles. Glass and alpha surfaces use transmissive shadow
-rays. Motion blur (`shutter > 0`) runs on the CPU.
+rays. Motion blur (`shutter > 0`), pictures with holes and models with pictures of their own run on the CPU.
 
 With `render(transparent=true)`, Metal writes straight-alpha RGBA PNGs, including
 numbered animation frames. Alpha measures camera-ray coverage. Only hits contribute

@@ -47,6 +47,30 @@ class CheckGlbTest(unittest.TestCase):
         errs, _ = self.check_bytes(glb(MINIMAL, POS))
         self.assertEqual(errs, [])
 
+    def test_triangle_counts_in_meshes_and_nodes(self):
+        # Two indexed triangles plus one unindexed triangle, drawn by two nodes.
+        doc = json.loads(json.dumps(MINIMAL))
+        data = POS + struct.pack('<6H', 0, 1, 2, 2, 1, 0)
+        doc['buffers'][0]['byteLength'] = len(data)
+        doc['bufferViews'].append({'buffer': 0, 'byteOffset': len(POS), 'byteLength': 12})
+        doc['accessors'].append({'bufferView': 1, 'componentType': 5123, 'count': 6, 'type': 'SCALAR'})
+        doc['meshes'][0]['primitives'].append({'attributes': {'POSITION': 0}, 'indices': 1})
+        doc['nodes'].extend([{'mesh': 0}, {'name': 'empty'}])
+        doc['scenes'][0]['nodes'] = [0, 1, 2]
+        errs, notes = self.check_bytes(glb(doc, data))
+        self.assertEqual(errs, [])
+        self.assertIn('triangles: 3 in meshes, 6 across mesh nodes', notes)
+        doc['meshes'][0]['primitives'][1]['indices'] = 99
+        errs, notes = self.check_bytes(glb(doc, data))
+        self.assertTrue(errs)
+        self.assertFalse(any(n.startswith('triangles:') for n in notes))
+
+    def test_no_triangle_total_for_other_primitive_modes(self):
+        doc = json.loads(json.dumps(MINIMAL))
+        doc['meshes'][0]['primitives'][0]['mode'] = 0
+        _, notes = self.check_bytes(glb(doc, POS))
+        self.assertFalse(any(n.startswith('triangles:') for n in notes))
+
     def interleaved(self):
         doc = json.loads(json.dumps(MINIMAL))
         # Each 24-byte vertex contains a position followed by a normal.

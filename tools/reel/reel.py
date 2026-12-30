@@ -93,7 +93,7 @@ class Reel:
         with open(self.spec_path) as f:
             self.spec = json.load(f)
         self.mode = SETTINGS["quick" if args.quick else "full"]
-        self.work = args.work or tempfile.mkdtemp(prefix="reel_")
+        self.work = os.path.abspath(args.work) if args.work else tempfile.mkdtemp(prefix="reel_")
         os.makedirs(self.work, exist_ok=True)
         self.new = os.path.abspath(args.new)
         self.new_ver = bin_version(self.new)

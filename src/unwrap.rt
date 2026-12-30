@@ -200,7 +200,7 @@ impl Net {
         for t in got {
             let mut h = t.times(3);
             while h < t.times(3).plus(3) {
-                let o = *self.twin.at(h as usize);
+                let o = *self.twin.far(h as usize);
                 let (p, q) = (*self.uv.far(h as usize), *self.uv.far(next(h) as usize));
                 if o == NONE || *self.piece.far((o / 3) as usize) != *self.piece.far(*t as usize) || self.uv.far(next(o) as usize).to(p) + self.uv.far(o as usize).to(q) > rl(0.0) {
                     ps.put(p);
@@ -212,7 +212,7 @@ impl Net {
         let mut best = (rl(1e300), V3::zero());
         let mut i = 0;
         while i < ps.len() {
-            let d = qs.at(i).sub(*ps.at(i)).norm();
+            let d = qs.far(i).sub(*ps.far(i)).norm();
             let mut q = turned(&ps, d);
             let (lo, hi) = extent(&q);
             free!(q);
@@ -429,5 +429,6 @@ pub fn unwrap(m: &Mesh, angle: Real, margin: Real) -> Vec<V3> {
         });
     }
     free!(size, at);
+    free!(cells);
     out
 }

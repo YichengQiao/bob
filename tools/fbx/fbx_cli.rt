@@ -26,8 +26,9 @@ fn fbx_args(args: &Vec<String>, shapes: &mut Vec<String>) -> (Vec<String>, bool)
 #[unconfined]
 fn fbx_given() -> Vec<String> {
     let mut args = Vec::new();
-    for a in std::env::args() {
-        args.put(a);
+    let mut all = std::env::args();
+    while let Some(a) = all.next_bytes() {
+        args.put(st(kernel::text(a).unwrap_or_else(|| core::panicking::abort("an argument isn't UTF-8"))));
     }
     args
 }
@@ -63,15 +64,25 @@ fn fbx_images(sc: &Scene, chosen: &Vec<usize>) -> Result<Vec<(u8, bool, Img)>, F
     for j in chosen {
         let mt = &sc.parts.at(*j).1.mat;
         for (i, ti) in mt.ti.iter().enumerate() {
-            let color = i == 0;
+            let color = i == 0 || i == 5;
             if *ti == 0 || images.iter().any(|entry| entry.0 == *ti && entry.1 == color) {
                 continue;
             }
-            let path = sc.tex.at((*ti as usize).minus(1));
-            let bytes = std::fs::read(path).map_err(|e| fail(cat!("can't read the picture ", path, ": ", &e)))?;
-            let mut im = Img::default();
-            if !(if bytes.starts_with(b"\x89PNG") { decode_png(&bytes, color, &mut im) } else { decode_hdr(&bytes, &mut im) }) {
-                return Err(fail(cat!("FBX: expected a PNG or Radiance HDR image: ", path)));
+            // It may be in a model, whose roughness is the green of the picture.
+            let name = sc.tex.at((*ti as usize).minus(1));
+            let (path, at) = read::place(name);
+            let mut bytes = std::fs::read(path).map_err(|e| fail(cat!("can't read the picture ", path, ": ", &e)))?;
+            if path.len() < name.len() {
+                bytes = read::part(&bytes, at);
+            }
+            let mut im = Img { wrap: at[2] & 63, ..Img::default() };
+            if !(if byte(&bytes, 0) == 35 { decode_hdr(&bytes, &mut im) } else { decode_png(&bytes, color, &mut im) }) {
+                return Err(fail(cat!("FBX: expected a PNG, JPEG or Radiance HDR image: ", path)));
+            }
+            if mt.gl > 0 && i == 1 {
+                for c in im.raw.iter_mut() {
+                    *c = (*c >> 8 & 255) * 0x1_0101;
+                }
             }
             images.put((*ti, color, im));
         }

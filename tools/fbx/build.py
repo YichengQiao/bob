@@ -54,7 +54,7 @@ def prepare(work):
             roots.put(run);""")
     edit(cli, r"let mut all = coats\(", "let mut roots = Vec::new();\n    let mut all = coats(&mut roots, ")
     # The loop over the arguments is in fbx_cli.rt, once for both uses, as ../native changes it for Windows.
-    edit(cli, r"let mut args = Vec::new\(\);\n    for a in std::env::args\(\) \{\n        args\.put\(a\);\n    \}\n    match real_main\(&args\) \{$",
+    edit(cli, r"let mut args = Vec::new\(\);\n    let mut all = std::env::args\(\);\n    while let Some\(a\) = all\.next_bytes\(\) \{\n        .*\n    \}\n    match real_main\(&args\) \{$",
          "let args = fbx_given();\n    match fbx_main(&args) {")
     edit(cli, r"^    for path in &o\.outs \{$", r"""\g<0>
         if fbx_wanted(o, path) {

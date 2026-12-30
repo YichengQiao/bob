@@ -168,7 +168,11 @@ def test_linked_outputs(d):
         out = tempfile.mkdtemp(dir=d)
         a, b = (os.path.join(out, n + ".png") for n in ("one", "two"))
         open(a, "w").close()
-        os.link(a, b)
+        try:
+            os.link(a, b)
+        except OSError as e:
+            print("skip batch: cannot create a hard link here:", e)
+            return
         code, lines, _ = bob("eval", "--out-dir", out, "--ext", "png", *(os.path.join(d, n + ".pipe") for n in (first, second, "three")))
         rows = list(map(json.loads, lines.splitlines()))
         width = png_width(a)
@@ -176,11 +180,50 @@ def test_linked_outputs(d):
               and width == (16 if first == "one" else 24), "batch: a second name of a file cannot overwrite it")
 
 
+def test_linked_frames(d):
+    # Two frames of the very first job share a file. Reject the whole job
+    # before writing its GLB, and leave frame zero available to a later still.
+    out = tempfile.mkdtemp(dir=d)
+    paths = []
+    for name, n in [("loop", 3), ("loop_0000", 1)]:
+        path = os.path.join(d, name + ".pipe")
+        with open(path, "w") as f:
+            f.write(f"render(size=(16,16),spp=1,frames={n})\np=box(1) | move(t,0,0)\n")
+        paths.append(path)
+    one = os.path.join(out, "loop_0001.png")
+    with open(one, "wb") as f:
+        f.write(b"keep")
+    try:
+        os.link(one, os.path.join(out, "loop_0002.png"))
+    except OSError as e:
+        print("skip batch: cannot create a hard link here:", e)
+        return
+    code, lines, _ = bob("eval", "--out-dir", out, "--ext", "glb", "--ext", "png", *paths)
+    rows = list(map(json.loads, lines.splitlines()))
+    with open(one, "rb") as f:
+        check(code == 1 and [r["ok"] for r in rows] == [False, True]
+              and "same file" in rows[0].get("error", "") and f.read() == b"keep"
+              and not os.path.exists(os.path.join(out, "loop.glb"))
+              and os.path.exists(os.path.join(out, "loop_0000.png")),
+              "batch: a linked pair of frames fails before any write and reserves nothing")
+    # --render also writes numbered PNGs when a tool uses a temporary suffix.
+    for i in (0, 1):
+        os.link(one, os.path.join(out, f"still.png_{i:04d}.tmp"))
+    code, line, _ = bob("eval", "--json", "--render", os.path.join(out, "still.png.tmp"), paths[0])
+    with open(one, "rb") as f:
+        check(code == 1 and "same file" in json.loads(line).get("error", "") and f.read() == b"keep",
+              "batch: check linked frames with a temporary suffix")
+
+
 def test_repeated_output(d):
     # Each frame after the first is appended. Asking twice must not lengthen the movie.
     path = os.path.join(d, "turn.pipe")
     with open(path, "w") as f:
         f.write("render(size=(16,16),spp=1,frames=3)\np=box(1) | move(t,0,0)\n")
+    model = os.path.join(d, "turn.glb")
+    code, line, _ = bob("eval", "--json", "--out", model, "--out", model, path)
+    check(code == 0 and len(json.loads(line)["written"]) == 1 and os.path.isfile(model),
+          "batch: repeated --out writes the model once")
     movie = os.path.join(d, "turn.y4m")
     code, _, _ = bob("eval", "--out", movie, path)
     with open(movie, "rb") as f:
@@ -220,8 +263,8 @@ def main():
         test_files_that_scripts_share(d)
         test_frame_collision(d)
         test_frame_case(d)
-        if os.name != "nt":  # there only another spelling is found
-            test_linked_outputs(d)
+        test_linked_outputs(d)
+        test_linked_frames(d)
         test_partial_sequence(d)
         test_repeated_output(d)
         # Every case (passing and failing) and example, in one batch and one by one.

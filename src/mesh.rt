@@ -7,7 +7,7 @@ use crate::at::{At, AtMut};
 use crate::math::*;
 use crate::render::value_noise;
 use crate::rig::Bind;
-use crate::text::{is, st};
+use crate::text::{is, st, which};
 use std::sync::Arc;
 
 /// A picture read from a file, top row first.
@@ -22,6 +22,11 @@ pub struct Img {
     /// each value of the first three is, in a file without the fourth.
     pub px: Vec<[f32; 3]>,
     pub tones: usize,
+    /// How it goes on past its sides, as `read::place` has it: 0 = again and again.
+    pub wrap: usize,
+    /// What it lets show through: 0 = nothing, 1 = it has holes, 2 = it is thin in places. How much of it is there is then
+    /// a picture of its own (see `Scene::images`).
+    pub cut: u8,
 }
 
 impl Img {
@@ -130,11 +135,20 @@ pub struct Material {
     pub vary: Real,
     /// Brush grooves: 0 along the height, 1 spun round the vertical axis, 2 sunburst out from it.
     pub brush: u8,
-    /// Photo textures: colour, roughness, height, clearcoat and normal maps, each 1 + its
+    /// Made as one layer or by mesh(), which can be open: seen from both sides in a GLB too, if it is.
+    pub thin: bool,
+    /// Photo textures: colour, roughness, height, clearcoat, normal and glow maps, each 1 + its
     /// index in `Scene::tex` (0 = none), boxed onto the surface in world space in tiles `tscale`
     /// metres wide, or by the part's UVs.
     pub tscale: Real,
-    pub ti: [u8; 5],
+    pub ti: [u8; 6],
+    /// The maps are as glTF has them: that of roughness has it in green and metal in blue, both times the
+    /// numbers here, and what glows does not show the colours. This is 1 + the number of the material in its file, or
+    /// `u32::MAX` if the pictures are left out as the part has several; 0 = they are not.
+    pub gl: u32,
+    /// What the alpha of the colours does: 0 = what suits the picture, to 1 = there is nothing where it is less
+    /// than this, 2 = it shows through as far as it is less than 1.
+    pub cut: Real,
     /// Subsurface scattering: weight 0..1 of the random walk that replaces the diffuse lobe,
     /// mean free path per channel in metres, and colour (zero = `color`).
     pub sss: Real,
@@ -205,8 +219,11 @@ impl Clone for Material {
             rest: self.rest,
             vary: self.vary,
             brush: self.brush,
+            thin: self.thin,
             tscale: self.tscale,
             ti: self.ti,
+            gl: self.gl,
+            cut: self.cut,
             sss: self.sss,
             sss_radius: self.sss_radius,
             sss_color: self.sss_color,
@@ -233,36 +250,13 @@ pub const SH_WINDOWS: u8 = 11;
 pub const SH_RIPPLE: u8 = 12;
 pub const SH_OTHER: u8 = 13;
 
-/// The name of shader kind `k` (SH_CHECKER..=SH_RIPPLE): the one copy of each name.
-#[inline(never)]
-pub fn shader_name(k: u8) -> &'static str {
-    match k {
-        SH_CHECKER => "checker",
-        SH_NOISE => "noise",
-        SH_MARBLE => "marble",
-        SH_WOOD => "wood",
-        SH_GRADIENT => "gradient",
-        SH_BRICK => "brick",
-        SH_VORONOI => "voronoi",
-        SH_WAVE => "wave",
-        SH_STRIPES => "stripes",
-        SH_ALPINE => "alpine",
-        SH_WINDOWS => "windows",
-        SH_RIPPLE => "ripple",
-        _ => "",
-    }
-}
-
 /// The SH_ kind of shader name `s`: 0 for "", SH_OTHER for a name without a pattern.
 pub fn shader_kind(s: &str) -> u8 {
     if s.is_empty() {
         return 0;
     }
-    let mut k = SH_CHECKER;
-    while k < SH_OTHER && !is(shader_name(k), s) {
-        k += 1;
-    }
-    k
+    // In the order of the constants.
+    (which(s, "checker noise marble wood gradient brick voronoi wave stripes alpine windows ripple").min(12) + 1) as u8
 }
 
 impl Material {
@@ -290,7 +284,7 @@ impl Material {
     #[inline(never)]
     fn keep(&mut self, bind: Option<Arc<Bind>>, uv: Option<Vec<V3>>, axes: [V3; 3], fur: Option<Arc<Fur>>) {
         let bind = bind.or(self.bind().cloned());
-        let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| m.uv.clone()));
+        let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
         let fur = fur.or(self.fur().cloned());
         renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
     }
@@ -303,6 +297,15 @@ impl Material {
     #[inline(never)]
     pub fn set_fur(&mut self, f: Fur) {
         self.keep(None, None, self.axes(), Some(Arc::new(f)));
+    }
+
+    /// Takes off the pictures that came with the part from a file.
+    #[inline(never)]
+    pub fn bare(&mut self) {
+        if self.gl > 0 {
+            (self.ti, self.gl) = ([0; 6], 0);
+        }
+        self.cut = rl(0.0);
     }
 
     /// Notes the turn `m`, for the patterns.
@@ -319,7 +322,7 @@ impl Material {
     /// and windows unless the part still stands upright) and boxed pictures do not. Fur does, and all
     /// on the part with it.
     pub fn turns(&self) -> bool {
-        self.fur().is_some() || self.ti == [0; 5] && match self.sk {
+        self.fur().is_some() || self.ti == [0; 6] && match self.sk {
             0 => self.fin > FN_NONE || self.brush > 0 || self.fx.y > rl(0.0) || self.rough_var > rl(0.0),
             SH_BRICK | SH_WINDOWS => self.axes()[2].z == rl(1.0),
             SH_GRADIENT | SH_ALPINE | SH_RIPPLE => false,
@@ -376,7 +379,7 @@ impl Material {
     #[inline(never)]
     pub fn default_mat() -> Material {
         Material {
-            name: st("default"),
+            name: w!("default").text(),
             color: vf(0.8, 0.8, 0.8),
             alpha: rl(1.0),
             metallic: rl(0.0),
@@ -404,8 +407,11 @@ impl Material {
             rest: 0,
             vary: rl(-1.0),
             brush: 0,
+            thin: false,
             tscale: rl(1.0),
-            ti: [0; 5],
+            ti: [0; 6],
+            gl: 0,
+            cut: rl(0.0),
             sss: rl(0.0),
             sss_radius: vf(0.003, 0.0015, 0.001),
             sss_color: V3::zero(),
@@ -468,7 +474,7 @@ impl Mesh {
     /// A copy of the mesh, out of line.
     #[inline(never)]
     pub fn dup(&self) -> BoxMesh {
-        Box::new(Mesh { verts: self.verts.clone(), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
+        Box::new(Mesh { verts: copied(&self.verts), faces: self.faces.clone(), mat: self.mat.clone(), smooth: self.smooth, pivot: self.pivot.clone() })
     }
     #[inline(never)]
     pub fn new() -> BoxMesh {
@@ -562,10 +568,11 @@ impl Mesh {
     #[inline(never)]
     pub fn transform(&mut self, m: &Mat) {
         self.hold();
-        let mut i = 0;
-        while i < self.verts.len() {
-            self.verts[i] = m.point(self.verts[i]);
-            i = i.up();
+        // A step that the compiler does not know: this goes often, but is not written out.
+        let (mut i, one) = (0, count(1));
+        while let Some(p) = self.verts.get_mut(i) {
+            *p = m.point(*p);
+            i = i.wrapping_add(one);
         }
         self.drape(None);
         if m.det() < rl(0.0) { self.invert(); }
@@ -599,6 +606,7 @@ impl Mesh {
 
     /// Triangulates every face. Convex faces with collinear (T-junction)
     /// vertices are fanned from an added centroid so no triangle is degenerate.
+    #[inline(never)]
     pub fn tri_mesh(&self) -> (Vec<V3>, Vec<[u32; 3]>) {
         self.triangulate(false, false)
     }
@@ -662,7 +670,7 @@ impl Mesh {
 
     fn triangulate(&self, stl: bool, lean: bool) -> (Vec<V3>, Vec<[u32; 3]>) {
         let mut stored = Mesh::new();
-        let mut verts = self.verts.clone();
+        let mut verts = copied(&self.verts);
         let mut out = Vec::new();
         let ws = splits(self);
         let mut fi = 0;
@@ -794,6 +802,7 @@ pub fn tri_volume(vs: &Vec<V3>, ts: &Vec<[u32; 3]>) -> Real {
 pub fn tri_area(vs: &Vec<V3>, ts: &Vec<[u32; 3]>) -> Real {
     let mut s = rl(0.0);
     for t in ts {
+        crate::math::calm();
         let [a, b, c] = t.map(|i| *vs.at(i as usize));
         s += b.sub(a).cross(c.sub(a)).len() * 0.5;
     }
@@ -898,6 +907,7 @@ pub fn splits(m: &Mesh) -> Vec<usize> {
     let mut seen: Vec<u64> = Vec::new();
     i = 0;
     while i < ws.len() {
+        crate::math::calm();
         let w = *ws.at(i);
         if w == 1 || w == 2 {
             let k = diag_key(m.faces.at(i), w);
@@ -920,7 +930,7 @@ pub fn split_warped(m: &Mesh) -> BoxMesh {
     let mut out = m.dup();
     let mut i = 0;
     for f in &m.faces {
-        let w = *ws.at(i);
+        let w = *ws.far(i);
         i = i.up();
         if w == 1 || w == 2 {
             let (a, b) = quad_halves(f, w);
@@ -931,7 +941,7 @@ pub fn split_warped(m: &Mesh) -> BoxMesh {
     i = 0;
     out.faces.retain(|_| {
         i = i.up();
-        i > ws.len() || !matches!(*ws.at(i.minus(1)), 1 | 2)
+        i > ws.len() || !matches!(*ws.far(i.minus(1)), 1 | 2)
     });
     free!(ws);
     out
@@ -942,7 +952,7 @@ pub fn face_is_convex(m: &Mesh, f: &Vec<u32>) -> bool {
 }
 
 /// (convex, has collinear vertices)
-fn convexity(m: &Mesh, f: &Vec<u32>) -> (bool, bool) {
+pub fn convexity(m: &Mesh, f: &Vec<u32>) -> (bool, bool) {
     convexity_in(m, f, m.face_normal(f))
 }
 
@@ -1215,7 +1225,6 @@ impl Flats<'_> {
                     *self.of.at_mut(*f as usize) = to;
                 }
                 for h in [h, g] {
-                    calm();
                     let (a, b) = (next(h), next(next(h)));
                     let (x, y) = (*self.twin.at(a as usize), *self.twin.at(b as usize));
                     self.join(x, y);
@@ -1346,7 +1355,7 @@ fn even(vs: &Vec<V3>, ts: &mut Vec<[u32; 3]>, near: &mut Vec<bool>) {
 }
 
 #[inline(never)]
-fn ear_clip(m: &Mesh, f: &Vec<u32>, out: &mut Vec<[u32; 3]>) {
+pub fn ear_clip(m: &Mesh, f: &Vec<u32>, out: &mut Vec<[u32; 3]>) {
     let mut p: Vec<V3> = Vec::new();
     for v in f {
         p.put((*m.verts.at(*v as usize)));
@@ -1621,6 +1630,7 @@ pub fn make_pipe(ro: Real, ri: Real, h: Real, segs: usize) -> BoxMesh {
     }
     let mut j = 0;
     while j < segs {
+        crate::math::calm();
         let a = (j.times(4)).u32();
         let b = (((j + 1) % segs).times(4)).u32();
         m.quad(a, b, b.plus(1), a.plus(1)); // outer
@@ -1766,7 +1776,7 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
     // Its corners' coordinates, 0 to 4 for -t, -1, 0, 1 and t, and its triangles' corners, from a on.
     let mut verts = Vec::new();
     for c in b"142342102302214234210230421423021023".chunks_exact(3) {
-        let f = |k: u8| rl(match k { b'0' => -t, b'4' => t, _ => (f64::from(k) - 50.0) });
+        let f = |k: u8| by(&|| rl(match k { b'0' => -t, b'4' => t, _ => (f64::from(k) - 50.0) }));
         verts.put(v3(f(*c.at(0)), f(*c.at(1)), f(*c.at(2))));
     }
     let mut tris: Vec<[u32; 3]> = Vec::new();
@@ -1790,12 +1800,12 @@ pub fn make_icosphere(r: Real, subdiv: usize) -> BoxMesh {
                     i = i.up();
                 }
                 if i == cache.len() {
-                    let p = (*verts.at(lo as usize)).add((*verts.at(hi as usize))).mul(rl(0.5));
+                    let p = (*verts.far(lo as usize)).add((*verts.far(hi as usize))).mul(rl(0.5));
                     verts.put(p);
                     cache.put(key);
                     made.put((verts.len() - 1).u32());
                 }
-                mids[e] = *made.at(i);
+                mids[e] = *made.far(i);
                 e = e.up();
             }
             nt.put([tri[0], mids[0], mids[2]]);
@@ -2103,7 +2113,8 @@ fn quad_n(g: &Vec<Vec<V3>>, r: usize, c: usize, nu: usize) -> V3 {
 
 /// Thickens a grid of points (rows of one length) into a solid: each point moves `a` along its
 /// normal for the front and `b` against it for the back, and rims join the two round the edge.
-/// `wrap` joins each row's last point to its first. Sculta's sheet, and its loft with a wall.
+/// `wrap` joins each row's last point to its first. Sculta's sheet, and its loft with a wall. Without any thickness it is
+/// one layer, with UVs from 0 to 1 along the rows and up them.
 #[inline(never)]
 pub fn thicken(g: &Vec<Vec<V3>>, a: Real, b: Real, wrap: bool) -> BoxMesh {
     let rows = g.len();
@@ -2141,22 +2152,37 @@ pub fn thicken(g: &Vec<Vec<V3>>, a: Real, b: Real, wrap: bool) -> BoxMesh {
     }
     free!(nrm);
     let l = rows - 1;
+    let (thin, mut uv) = (a + b == rl(0.0), Vec::new());
     for c in 0..nu {
         let cn = c.plus(1) % cols;
         for r in 0..l {
             m.quad(gid(cols, r, c, 0), gid(cols, r, cn, 0), gid(cols, r + 1, cn, 0), gid(cols, r + 1, c, 0));
+            if thin {
+                let at = |c: usize, r: usize| v3(rl(c.f64()) / nu.f64(), rl(r.f64()) / l.f64(), rl(1.0));
+                crate::uv::face(&m, m.faces.at(m.faces.len().minus(1)), &iota32(4), &vec![at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r + 1)], &mut uv);
+                continue;
+            }
             m.quad(gid(cols, r, c, 1), gid(cols, r + 1, c, 1), gid(cols, r + 1, cn, 1), gid(cols, r, cn, 1));
+        }
+        if thin {
+            continue;
         }
         m.quad(gid(cols, 0, c, 0), gid(cols, 0, c, 1), gid(cols, 0, cn, 1), gid(cols, 0, cn, 0));
         m.quad(gid(cols, l, c, 0), gid(cols, l, cn, 0), gid(cols, l, cn, 1), gid(cols, l, c, 1));
     }
     let mut r = 0;
-    while r < l && !wrap {
+    while r < l && !wrap && !thin {
         m.quad(gid(cols, r, 0, 0), gid(cols, r + 1, 0, 0), gid(cols, r + 1, 0, 1), gid(cols, r, 0, 1));
         m.quad(gid(cols, r, nu, 0), gid(cols, r, nu, 1), gid(cols, r + 1, nu, 1), gid(cols, r + 1, nu, 0));
         r = r.up();
     }
-    m.orient();
+    if thin {
+        m.mat.set(None, uv);
+        m.mat.thin = true;
+        crate::cli::close(&mut m);
+    } else {
+        m.orient();
+    }
     m
 }
 
@@ -2166,13 +2192,13 @@ fn loft_ring(p: &Vec<(Real, Real)>, n: usize) -> Vec<V3> {
     let m = p.len();
     let mut a2 = rl(0.0);
     for i in 0..m {
-        let (x0, y0) = *p.at(i);
-        let (x1, y1) = *p.at(i.up() % m);
+        let (x0, y0) = *p.far(i);
+        let (x1, y1) = *p.far(i.up() % m);
         a2 += x0 * y1 - x1 * y0;
     }
     let mut q: Vec<V3> = room(m);
     for i in 0..m {
-        let (x, y) = *p.at(if a2 < rl(0.0) { (m - i) % m } else { i });
+        let (x, y) = *p.far(if a2 < rl(0.0) { (m - i) % m } else { i });
         q.put(v3(x, y, rl(0.0)));
     }
     let mut cnt = filled(m, 1usize);
@@ -2180,20 +2206,20 @@ fn loft_ring(p: &Vec<(Real, Real)>, n: usize) -> Vec<V3> {
         let mut best = 0;
         let mut step = rl(-1.0);
         for i in 0..m {
-            let s = q.at(i.up() % m).sub_far(&*q.at(i)).len() / (cnt.at(i).f64());
+            let s = q.far(i.up() % m).sub_far(&*q.far(i)).len() / (cnt.far(i).f64());
             if s > step {
                 step = s;
                 best = i;
             }
         }
-        *cnt.at_mut(best) = cnt.at(best).up();
+        *cnt.far_mut(best) = cnt.far(best).up();
     }
     let mut out = room(n);
     let mut i = 0;
     while i < m {
-        let c = *cnt.at(i);
+        let c = *cnt.far(i);
         for k in 0..c {
-            out.put(q.at(i).lerp(*q.at(i.up() % m), rl(k.f64()) / c.f64()));
+            out.put(q.far(i).lerp(*q.far(i.up() % m), rl(k.f64()) / c.f64()));
         }
         i = i.up();
     }
@@ -2294,6 +2320,7 @@ pub fn glyph(c: char, tr: bool) -> (usize, usize) {
 pub fn text_len(s: &str, tr: bool) -> usize {
     let mut n: usize = 0;
     for c in s.chars() {
+        crate::math::calm();
         if c != ' ' && glyph(c, tr).0 == 99 {
             return 0;
         }
@@ -2370,25 +2397,25 @@ fn span_at(p0: V3, p1: V3, p2: V3, p3: V3, j: Real, n: Real) -> V3 {
 pub fn spline(p: &Vec<V3>, n: usize, closed: bool) -> Vec<V3> {
     let m = p.len();
     if m < 3 || n < 2 {
-        return p.clone();
+        return copied(p);
     }
     let spans = if closed { m } else { m - 1 };
     let mut out = room(spans.times(n).plus(1));
     let mut i = 0;
     while i < spans {
         calm();
-        let p1 = *p.at(i);
-        let p2 = *p.at(i.plus(1) % m);
+        let p1 = *p.far(i);
+        let p2 = *p.far(i.plus(1) % m);
         // Past an open end, mirror the neighbour so the curve runs straight out.
-        let p0 = if closed || i > 0 { *p.at((i + m - 1) % m) } else { p1.mul(rl(2.0)).sub(p2) };
-        let p3 = if closed || i.plus(2) < m { *p.at(i.plus(2) % m) } else { p2.mul(rl(2.0)).sub(p1) };
+        let p0 = if closed || i > 0 { *p.far((i + m - 1) % m) } else { p1.mul(rl(2.0)).sub(p2) };
+        let p3 = if closed || i.plus(2) < m { *p.far(i.plus(2) % m) } else { p2.mul(rl(2.0)).sub(p1) };
         for j in 0..n {
             out.put(span_at(p0, p1, p2, p3, rl(j.f64()), rl(n.f64())));
         }
         i += 1;
     }
     if !closed {
-        out.put(*p.at(m - 1));
+        out.put(*p.far(m - 1));
     }
     out
 }
@@ -2554,8 +2581,8 @@ impl PGrid {
     fn insert_at(&mut self, k: (i64, i64, i64), id: u32) {
         let at = self.hash(k);
         let e = self.pts.len().u32_in();
-        self.pts.put((id, (*self.head.at(at))));
-        (*self.head.at_mut(at)) = e;
+        self.pts.put((id, (*self.head.far(at))));
+        (*self.head.far_mut(at)) = e;
     }
 }
 
@@ -2647,6 +2674,7 @@ pub fn twin(known: &Vec<&Mesh>, m: &Mesh) -> Option<usize> {
     let mut i = known.len();
     let end = i.saturating_sub(256);
     while i > end {
+        crate::math::calm();
         i = i.minus(1);
         let o = *known.at(i);
         if o.verts.len() != m.verts.len() || o.faces.len() != m.faces.len() {
@@ -2752,6 +2780,17 @@ pub fn report(m: &Mesh) -> Report {
         shells,
         open_at,
     }
+}
+
+/// Whether `m` is a surface, as a leaf or a cloth is, and no solid with a few holes: its open edges are as many
+/// as round a patch of its triangles.
+#[inline(never)]
+pub fn is_open(m: &Mesh) -> bool {
+    if is_watertight(m) {
+        return false;
+    }
+    let r = report(m);
+    r.boundary_edges.times(r.boundary_edges) > r.tris
 }
 
 /// The number of separate pieces: groups of faces joined through shared corners.

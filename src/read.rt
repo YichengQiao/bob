@@ -10,7 +10,7 @@ use crate::math::*;
 use crate::mesh::*;
 use crate::rig::Quat;
 use crate::num::parse_f64;
-use crate::text::{after, ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail};
+use crate::text::{after, ends, find as find_text, has, nth, starts, is, parse_usize, st, which, Fail, Packed};
 use crate::uv::{byte, corners, inflate};
 use std::sync::Arc;
 
@@ -42,6 +42,13 @@ pub struct Loaded {
     /// 0, or for a picture 4, and 2 if it has smaller copies, and 1 if it is a colour.
     pub how: usize,
     pub im: Option<Arc<Img>>,
+    /// How much of each pixel of it is there, if not all.
+    pub alpha: Option<Arc<Img>>,
+    /// The names of the pictures on its parts, as `place` reads them, "" for one that can not be read. `Material::ti` counts
+    /// in these.
+    pub pics: Vec<String>,
+    /// Whether some of its pictures are left out.
+    pub lost: bool,
 }
 
 /// Nothing: an index that is missing.
@@ -54,21 +61,50 @@ impl Loaded {
         self.how == w.1 && is(&self.path, &w.0)
     }
 
-    /// The mesh of the parts of that name, or of all without one.
+    /// The mesh of the parts of that name, or of all without one. If they have pictures, but not one material, it has none, and
+    /// just `Material::gl` says so.
     #[inline(never)]
     pub fn mesh(&self, part: &str) -> BoxMesh {
         let mut out = Mesh::new();
+        let mut uv = Vec::new();
         for (name, m) in &self.parts {
             if ask(part.is_empty() || is(name, part)) {
                 if out.faces.is_empty() {
                     replace_by(&mut out, m.dup());
                 } else {
+                    if out.mat.gl != m.mat.gl {
+                        (out.mat.ti, out.mat.gl) = ([0; 6], u32::MAX);
+                    }
                     out.append(m);
+                }
+                if out.mat.ti != [0; 6] {
+                    m.soup(&mut uv);
                 }
             }
             calm();
         }
+        if out.mat.ti != [0; 6] {
+            out.mat.set(None, uv);
+        } else {
+            free!(uv);
+        }
         out
+    }
+
+    /// Makes the pictures of `m` count in `tex` instead.
+    #[inline(never)]
+    pub fn look(&self, m: &mut Material, tex: &mut Vec<String>) {
+        let mut k = 0;
+        while ask(k < 6) {
+            let t = &mut m.ti[k % 6];
+            k = k.up();
+            if let Some(p) = self.pics.get((*t as usize).wrapping_sub(1)) {
+                *t = if p.is_empty() { 0 } else { crate::lang::picture(p, tex) };
+            }
+        }
+        if m.ti == [0; 6] {
+            m.gl = 0;
+        }
     }
 
     /// Whether `n` more steps are few enough. The file is bad if not, or if it was.
@@ -113,7 +149,7 @@ fn raw(b: &[u8], i: usize, n: usize, big: bool) -> usize {
 /// The text of `n` bytes at `i`, "" if they are none.
 #[inline(never)]
 fn text_of(b: &[u8], i: usize, n: usize) -> &str {
-    b.get(i..i.saturating_add(n)).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
+    b.get(i..i.saturating_add(n)).and_then(|b| kernel::text(b)).unwrap_or("")
 }
 
 /// The little-endian number of four bytes at `i`.
@@ -155,16 +191,19 @@ pub struct Json<'a> {
     t: Vec<(usize, usize, usize)>,
     /// Whether it is cut short.
     bad: bool,
+    /// The text of `KEYS`.
+    keys: String,
 }
 
-/// The keys of glTF that are read. The first six are those of `Gltf::lists`.
-const KEYS: &str = "accessors bufferViews nodes meshes materials scenes extensionsRequired buffers uri bufferView buffer componentType count byteStride byteOffset normalized pbrMetallicRoughness extensions name baseColorFactor emissiveFactor metallicFactor roughnessFactor emissiveStrength transmissionFactor ior clearcoatFactor POSITION indices mode translation rotation scale matrix primitives material scene mesh attributes children TEXCOORD_0 COLOR_0 type";
+/// The keys of glTF that are read. The first ten are those of `Gltf::lists`, and the UVs stand in a row.
+const KEYS: Packed = m!("accessors bufferViews nodes meshes materials scenes textures images samplers buffers extensionsRequired uri bufferView buffer componentType count byteStride byteOffset normalized pbrMetallicRoughness extensions name baseColorFactor emissiveFactor metallicFactor roughnessFactor emissiveStrength transmissionFactor ior clearcoatFactor POSITION indices mode translation rotation scale matrix primitives material scene mesh attributes children TEXCOORD_0 TEXCOORD_1 COLOR_0 type source sampler wrapS wrapT index texCoord baseColorTexture metallicRoughnessTexture normalTexture emissiveTexture alphaMode alphaCutoff offset KHR_texture_transform byteLength");
 
 /// The place of `w` in `KEYS`, found when Bob is built.
 const fn key(w: &str) -> usize {
-    let (l, w) = (KEYS.as_bytes(), w.as_bytes());
-    let (mut n, mut i, mut k) = (0, 0, 0);
-    while i < l.len() {
+    let (l, w) = (crate::packed::MESSAGES.as_bytes(), w.as_bytes());
+    let (mut n, mut i, mut k) = (0, (KEYS.0 & 0xffff) as usize, 0);
+    let end = i + (KEYS.0 >> 16) as usize;
+    while i < end && i < l.len() {
         if l[i] == b' ' {
             if k == w.len() {
                 return n;
@@ -225,7 +264,7 @@ impl<'a> Json<'a> {
         }
         let bad = !open.is_empty() || t.is_empty();
         free!(open);
-        Json { s, t, bad }
+        Json { s, t, bad, keys: cat!(KEYS) }
     }
 
     /// The text of value `v`, without its quotes.
@@ -259,7 +298,7 @@ impl<'a> Json<'a> {
     fn get(&self, o: usize, key: usize) -> usize {
         let mut l = self.items(o, 128);
         let mut i = 0;
-        while i < l.len() && which(self.text(*l.at(i)), KEYS) != key {
+        while i < l.len() && which(self.text(*l.at(i)), &self.keys) != key {
             i = i.plus(2);
         }
         let out = l.get(i.plus(1)).copied().unwrap_or(NO);
@@ -326,6 +365,7 @@ impl<'a> Json<'a> {
 // ------------------------------------------------------------------ glTF
 
 /// The JSON of a GLB or glTF file, and the binary chunk of the first.
+#[inline(never)]
 pub fn gltf_text(b: &[u8]) -> (&str, &[u8]) {
     let mut n = word(b, 12);
     let glb = b.starts_with(b"glTF");
@@ -352,6 +392,61 @@ pub fn buffers(j: &Json, why: &mut String) -> Vec<(String, Vec<u8>)> {
         out.push((if d.is_empty() { s } else { String::new() }, d));
     }
     out
+}
+
+/// The path of the file `name` beside the one at `path`, "" if it is not there.
+#[inline(never)]
+pub fn beside(path: &str, name: &str) -> String {
+    let (b, mut own, mut i) = (name.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let mut c = *b.at(i);
+        if c == b'%' {
+            // %20 stands for a space.
+            let hex = |k: usize| crate::lang::hexd((byte(b, i.plus(k)) & 255) as u8).unwrap_or(0);
+            c = ((hex(1) << 4 | hex(2)) & 255) as u8;
+            i = i.plus(2);
+        }
+        own.put(c);
+        i = i.up();
+    }
+    let name = kernel::text(&own).unwrap_or("");
+    if name.is_empty() || starts(name, "/") || has(name, "..") || has(name, "\\") || has(name, ":") {
+        return String::new();
+    }
+    cat!(path.span(0, path.len().minus(after(path, b'/').len())), name)
+}
+
+/// The file that the picture `path` is in, where it starts there, how many bytes it has (0: all that follow) and how it
+/// is used: bits 0 and 1 are 0 if it comes again and again from left to right, 1 if only once with its last pixels
+/// going on, and 2 if every other one is turned round; the next two say the same from top to bottom; bit 4 is
+/// that its alpha does not count, and bit 5 just sets those that are no colours apart. If it is in base 64, above them
+/// stands 1 + how many bytes there are of something else before it. A picture of a model has a name of its file, `#` and
+/// these three numbers.
+#[inline(never)]
+pub fn place(path: &str) -> (&str, [usize; 3]) {
+    let e = after(path, b'#');
+    let n = [0, 1, 2].map(|i| parse_usize(nth(e, i)).unwrap_or(NO));
+    if n[2] == NO { (path, [0; 3]) } else { (path.get(..path.len().minus(e.len()).saturating_sub(1)).unwrap_or(path), n) }
+}
+
+/// A copy of `b`.
+fn bytes(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    crate::export::add(&mut out, b);
+    out
+}
+
+/// The bytes of a picture in the file `b`, where `place` says.
+#[inline(never)]
+pub fn part(b: &[u8], at: [usize; 3]) -> Vec<u8> {
+    let b = b.get(at[0]..).unwrap_or(&[]);
+    let b = if at[1] > 0 { b.get(..at[1]).unwrap_or(b) } else { b };
+    let skip = at[2] >> 6;
+    if skip == 0 {
+        return bytes(b);
+    }
+    let d = base64(kernel::text(b).unwrap_or(""));
+    bytes(d.get(skip.minus(1)..).unwrap_or(&[]))
 }
 
 /// The bytes that stand after the comma of `s` in base 64.
@@ -384,9 +479,16 @@ struct Gltf<'a> {
     j: &'a Json<'a>,
     files: &'a Vec<(String, Vec<u8>)>,
     bin: &'a [u8],
-    /// The lists of the file that are read, those of the first six of `KEYS`.
+    /// Where in the file its text starts, and where `bin`.
+    at: [usize; 2],
+    /// The lists of the file that are read, those of the first ten of `KEYS`.
     lists: Vec<Vec<usize>>,
 }
+
+/// How the UVs of a picture come from those of the mesh: by which set, how far they are moved, how much turned and how
+/// much larger they are.
+type Lay = [Real; 6];
+const PLAIN: Lay = [rl(0.0), rl(0.0), rl(0.0), rl(0.0), rl(1.0), rl(1.0)];
 
 impl<'a> Gltf<'a> {
     /// Item `i` of list `k`, or `NO`.
@@ -395,13 +497,19 @@ impl<'a> Gltf<'a> {
         self.lists.at(k).get(i).copied().unwrap_or(NO)
     }
 
+    /// The item of list `k` that `key` in `o` names, or `NO`.
+    #[inline(never)]
+    fn to(&self, o: usize, key: usize, k: usize) -> usize {
+        self.item(k, self.j.int(o, key))
+    }
+
     /// The numbers of accessor `a`, `n` to an item, or 1; none if they are not all there.
     #[inline(never)]
     fn values(&self, a: usize, n: usize) -> Vec<V3> {
         let j = self.j;
         let mut out = Vec::new();
         let a = self.item(0, a);
-        let v = self.item(1, j.int(a, k!("bufferView")));
+        let v = self.to(a, k!("bufferView"), 1);
         let k = j.int(v, k!("buffer"));
         let mut b: &[u8] = self.files.get(k).map_or(&[], |f| &f.1);
         if k == 0 && b.is_empty() {
@@ -422,6 +530,7 @@ impl<'a> Gltf<'a> {
             return out;
         }
         while out.len() < count {
+            crate::math::calm();
             let mut x = [rl(0.0); 3];
             let mut k = 0;
             while k < n.min(3) {
@@ -437,9 +546,79 @@ impl<'a> Gltf<'a> {
         out
     }
 
-    /// The look of material `k`.
+    /// The name (see `place`) of the picture in the file that `o` gives, with `n` bytes from `off` on, or all, used as `how`
+    /// says; "" if it is none that can be read.
     #[inline(never)]
-    fn material(&self, k: usize, m: &mut Material) {
+    fn named(&self, o: usize, off: usize, n: usize, how: usize, path: &str) -> String {
+        let j = self.j;
+        let u = j.get(o, k!("uri"));
+        let s = j.text(u);
+        let (mut from, mut n, mut how, mut own) = (off.min(1 << 40), n.min(1 << 40), how, st(path));
+        if u == NO {
+            from = from.wrapping_add(self.at[1]);
+            if o == NO || n == 0 {
+                own.clear();
+            }
+        } else if starts(s, "data:") {
+            // Three bytes are four letters there.
+            let k = find_text(s.get(..99).unwrap_or(s), ",", 0).map_or(0, |k| k.up());
+            from = self.at[0].plus(j.t.get(u).map_or(0, |t| t.0)).wrapping_add(k).wrapping_add(from / 3 * 4);
+            n = if n > 0 { (n / 3 * 4).wrapping_add(8) } else { s.len().minus(k) };
+            how |= (off % 3).plus(1) << 6;
+        } else {
+            renew(&mut own, beside(path, &j.name(o, k!("uri"))));
+        }
+        if !own.is_empty() {
+            put!(own, '#', from, ' ', n, ' ', how);
+        }
+        own
+    }
+
+    /// Puts the picture under `key` in `o` on `m` as map `k`, used as `how` says. All of a material lie as the first, `lay`.
+    #[inline(never)]
+    fn map(&self, o: usize, key: usize, k: usize, how: usize, m: &mut Material, lay: &mut Option<Lay>, got: &mut Loaded) {
+        let j = self.j;
+        let t = j.get(o, key);
+        if t == NO {
+            return;
+        }
+        if k == 4 {
+            m.bump = j.real(t, k!("scale"), 1.0);
+            if m.bump <= rl(0.0) {
+                return;
+            }
+        }
+        let x = j.get(j.get(t, k!("extensions")), k!("KHR_texture_transform"));
+        let (by, to) = (j.nums(x, k!("scale"), 1.0).0, j.nums(x, k!("offset"), 0.0).0);
+        let set = j.real(x, k!("texCoord"), j.real(t, k!("texCoord"), 0.0).get());
+        let mine = [set, to.x, to.y, j.real(x, k!("rotation"), 0.0), by.x, by.y];
+        let t = self.to(t, k!("index"), 6);
+        let im = self.to(t, k!("source"), 7);
+        let s = self.to(t, k!("sampler"), 8);
+        let way = |key: usize| match j.int(s, key) {
+            33071 => 1,
+            33648 => 2,
+            _ => 0usize,
+        };
+        let v = self.to(im, k!("bufferView"), 1);
+        let whole = |key: usize| j.real(v, key, 0.0).to_usize();
+        let n = whole(k!("byteLength"));
+        let from = if v == NO { im } else if n == 0 { NO } else { self.to(v, k!("buffer"), 9) };
+        let name = self.named(from, whole(k!("byteOffset")), n, how | way(k!("wrapS")) | way(k!("wrapT")) << 2, &got.path);
+        let i = got.pics.iter().position(|p| is(p, &name)).unwrap_or(got.pics.len());
+        if name.is_empty() || *lay.get_or_insert(mine) != mine || set > rl(1.0) || i > 253 {
+            got.lost = true;
+            return;
+        }
+        if i == got.pics.len() {
+            got.pics.put(name);
+        }
+        *m.ti.at_mut(k) = (i.up() & 255) as u8;
+    }
+
+    /// The look of material `k`, which is the `nth` one. Gives how its pictures lie, if it has some.
+    #[inline(never)]
+    fn material(&self, k: usize, nth: usize, m: &mut Material, got: &mut Loaded) -> Option<Lay> {
         let j = self.j;
         let p = j.get(k, k!("pbrMetallicRoughness"));
         let e = j.get(k, k!("extensions"));
@@ -455,11 +634,32 @@ impl<'a> Gltf<'a> {
         m.transmission = more(k!("transmissionFactor"), 0.0);
         m.ior = more(k!("ior"), 1.5);
         m.clearcoat = more(k!("clearcoatFactor"), 0.0);
+        let mode = j.text(j.get(k, k!("alphaMode")));
+        let least = j.real(k, k!("alphaCutoff"), 0.5);
+        m.cut = if w!("BLEND").is(mode) { rl(2.0) } else if w!("MASK").is(mode) { fmin(least, rl(1.0)) } else { rl(0.0) };
+        let solid = m.cut <= rl(0.0);
+        if solid {
+            m.alpha = rl(1.0);
+        }
+        let mut lay = None;
+        let how = if solid { 16 } else { 0 };
+        let (all, mut n) = ([(p, k!("baseColorTexture"), 0, how), (p, k!("metallicRoughnessTexture"), 1, 48), (k, k!("normalTexture"), 4, 48), (k, k!("emissiveTexture"), 5, how)], 0);
+        while ask(n < 4) {
+            let (o, key, i, how) = all[n & 3];
+            n = n.up();
+            if i < 5 || m.emissive.max_comp() > rl(0.0) {
+                self.map(o, key, i, how, m, &mut lay, got);
+            }
+        }
+        if m.ti != [0; 6] {
+            m.gl = nth.up().u32();
+        }
+        lay
     }
 
-    /// Adds one part of a mesh to `m`, where `at` puts it, with its UVs. Returns whether it is all there.
+    /// Adds one part of a mesh to `m`, where `at` puts it, with its UVs as `lay` has them. Returns whether it is all there.
     #[inline(never)]
-    fn primitive(&self, p: usize, at: &Mat, m: &mut Mesh) -> bool {
+    fn primitive(&self, p: usize, at: &Mat, lay: &Lay, m: &mut Mesh) -> bool {
         let j = self.j;
         let of = j.get(p, k!("attributes"));
         for p in &self.values(j.int(of, k!("POSITION")), 3) {
@@ -485,7 +685,16 @@ impl<'a> Gltf<'a> {
         }
         let ok = !m.verts.is_empty() && !ids.is_empty();
         free!(ids);
-        let (mut vt, mut on) = (self.values(j.int(of, k!("TEXCOORD_0")), 2), Vec::new());
+        let [set, x, y, turn, sx, sy] = *lay;
+        let (mut vt, mut on) = (self.values(j.int(of, k!("TEXCOORD_0") + usize::from(set > rl(0.0))), 2), Vec::new());
+        if lay[1..] != PLAIN[1..] {
+            let (s, c) = (turn.sin(), turn.cos());
+            for t in vt.iter_mut() {
+                calm();
+                let (u, v) = (t.x * sx, (1.0 - t.y) * sy);
+                *t = v3(u * c + v * s + x, 1.0 - (v * c - u * s + y), t.z);
+            }
+        }
         for f in if vt.is_empty() { &[] } else { m.faces.as_slice() } {
             crate::uv::face(m, f, f, &vt, &mut on);
         }
@@ -522,13 +731,16 @@ impl<'a> Gltf<'a> {
         let mut name = if name.is_empty() { j.name(k, k!("name")) } else { name };
         for p in &j.list(k, k!("primitives")) {
             let mut m = Mesh::new();
-            got.bad = got.bad || !self.primitive(*p, at, &mut m);
+            let nth = j.int(*p, k!("material"));
+            let k = self.item(4, nth);
+            let lay = if k == NO { None } else { self.material(k, nth, &mut m.mat, got) };
+            got.bad = got.bad || !self.primitive(*p, at, &lay.unwrap_or(PLAIN), &mut m);
             if got.bad {
                 break;
             }
-            let k = self.item(4, j.int(*p, k!("material")));
-            if k != NO {
-                self.material(k, &mut m.mat);
+            if m.mat.uv().is_empty() && m.mat.gl > 0 {
+                m.mat.bare();
+                got.lost = true;
             }
             let mut colors = self.values(j.int(j.get(*p, k!("attributes")), k!("COLOR_0")), 3);
             let from = got.shades.len();
@@ -555,20 +767,18 @@ fn shading(c: &Vec<V3>, m: &Mesh, at: usize, out: &mut Vec<Shade>) -> V3 {
     let (one, from) = (V3::splat(rl(1.0)), out.len());
     let (mut sum, mut area, mut many) = (V3::zero(), rl(0.0), false);
     for (i, f) in m.faces.iter().enumerate() {
-        calm();
         let f = [*f.at(0), *f.at(1), *f.at(2)];
         // Those that a broken file lacks are 0 here, and finish() says so.
         let (v, p) = (corners(c, &f), corners(&m.verts, &f));
         // 0 to 1, and 0 for what is no number.
         let v = v[0].add(v[1]).add(v[2]).mul(one.x / rl(3.0)).max(V3::zero()).min(one);
-        let size = fmax(p[1].sub(p[0]).cross(p[2].sub(p[0])).len(), rl(1e-300));
+        let size = fmax_far(p[1].sub(p[0]).cross(p[2].sub(p[0])).len(), rl(1e-300));
         sum = sum.add(v.mul(size));
         area += size;
         // Steps of 255 in the root of the light are about even to the eye.
         let key = [v.x, v.y, v.z].iter().fold(at, |k, x| k << 8 | level(x.sqrt(), false) as usize);
         let mut g = from;
         while g < out.len() && out.at(g).0 != key {
-            calm();
             g = g.up();
         }
         many = many || g == from.plus(COLOURS);
@@ -580,7 +790,7 @@ fn shading(c: &Vec<V3>, m: &Mesh, at: usize, out: &mut Vec<Shade>) -> V3 {
             replace_by(&mut s.mat, m.mat.clone());
             s.mat.color = m.mat.color.hadamard(v);
             s.mat.set(None, Vec::new());
-            out.put((key, s));
+            out.push((key, s));
         }
         let s = &mut out.at_mut(g).1;
         let [a, b, d] = p.map(|p| s.add_vert(p));
@@ -599,12 +809,12 @@ fn shading(c: &Vec<V3>, m: &Mesh, at: usize, out: &mut Vec<Shade>) -> V3 {
 }
 
 /// The parts of a glTF file, Z up: one for each mesh that a node of its scene shows, by the name of the
-/// node, or for each material on it. `files` has the data of the buffers, `bin` that of a GLB.
+/// node, or for each material on it. `files` has the data of the buffers, `bin` that of a GLB, which ends the file `b`.
 #[inline(never)]
-pub fn gltf(j: &Json, files: &Vec<(String, Vec<u8>)>, bin: &[u8], got: &mut Loaded) {
-    let mut g = Gltf { j, files, bin, lists: Vec::new() };
+pub fn gltf(j: &Json, files: &Vec<(String, Vec<u8>)>, b: &[u8], bin: &[u8], got: &mut Loaded) {
+    let mut g = Gltf { j, files, bin, at: [if byte(b, 0) == 103 { 20 } else { 0 }, b.len().minus(bin.len())], lists: Vec::new() };
     let mut nth = 0usize;
-    while nth < 6 {
+    while nth < 10 {
         let k = nth;
         nth = nth.up();
         g.lists.put(j.list(0, k));
@@ -656,10 +866,10 @@ fn unzip(b: &[u8], got: &mut Loaded) -> String {
             if got.bad {
                 break;
             }
-            let d = if stored { z.get(2..).unwrap_or(&[]).to_vec() } else { inflate(z, size) };
+            let d = if stored { bytes(z.get(2..).unwrap_or(&[])) } else { inflate(z, size) };
             got.bad = d.len() != size;
             let rest = if rels { std::mem::take(&mut out) } else { String::new() };
-            put!(out, "<file path=\"/", name, "\">", text_of(&d, 0, d.len()), rest);
+            put!(out, t!("<file path=\"/"), name, t!("\">"), text_of(&d, 0, d.len()), rest);
             discard(rest);
             discard(d);
         }
@@ -886,6 +1096,7 @@ pub fn mf3(b: &[u8], got: &mut Loaded) {
         }
     }
     while let Some((deep, p)) = todo.pop() {
+        crate::math::calm();
         let k = all.objects.iter().position(|o| is(o.1, p.id) && is(o.0, p.file)).unwrap_or(NO);
         // An object is not made of itself.
         got.bad = got.bad || k == NO || deep > 64;
@@ -1074,6 +1285,7 @@ pub fn ply(b: &[u8], got: &mut Loaded, m: &mut Mesh) {
     for (e, (kind, n, some)) in all.iter().enumerate() {
         let mut k = 0;
         while k < *n && !r.bad && *some > 0 {
+            crate::math::calm();
             let c = r.row(&props, e, *kind, m);
             if *kind == 0 {
                 same = same && (k == 0 || c == look);

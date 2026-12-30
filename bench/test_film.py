@@ -18,6 +18,20 @@ ball = sphere(0.7) | mat("r", color=(0.8,0.2,0.1), roughness=0.3) | move(0.3,-1.
 coat = icosphere(0.5, 3) | mat("f", color=(0.3,0.5,0.8)) | fur(length=0.15, density=1.5) | move(-1.3,-1.4,0.6)
 """
 
+# What moves, some of it only from the third picture on, among things that stand still. Two parts shine, and one has a coat.
+MOVES = """S = 0
+f = t * 24 + S
+render(size=(120,80), threads=2, exposure=-1, studio=false, tonemap="filmic", fps=24)
+camera(at=(6,-9,6), look=(0,0,0.6), fov=30)
+light("area", at=(4,-4,6), look=(0,0,0), power=300, size=(2,2))
+floor = box(9,9,0.1) | mat("g", color=(0.5,0.5,0.45)) | move(0,0,-0.1)
+post = cyl(0.05, 3) | mat("p", color=(0.5,0.5,0.45)) | move(-4,3,1.5)
+lamp = sphere(0.2) | mat("l", emissive=(1,0.8,0.5), emission_strength=5) | move(-0.5,-2,1.4)
+ball = sphere(0.7) | mat("r", color=(0.8,0.2,0.1), roughness=0.3) | move(0.3+0.05*f,-1.2,0.7)
+late = icosphere(0.3, 3) | mat("m", color=(0.8,0.7,0.1), emissive=(0.2,0,0)) | move(1.5,-2+0.2*max(0, f-2),0.3)
+coat = icosphere(0.5, 3) | mat("f", color=(0.3,0.5,0.8)) | fur(length=0.15, density=1.5) | move(-1.3,-1.4,0.6)
+"""
+
 
 class Film(unittest.TestCase):
     def setUp(self):
@@ -48,6 +62,27 @@ class Film(unittest.TestCase):
 
     def test_threads_change_nothing(self):
         self.assertEqual(self.frames(8, 6, 1), self.frames(8, 6, 3))
+
+    def test_what_is_kept_from_the_pictures_before_changes_nothing(self):
+        def film(first, *more):
+            f = self.dir / "b.y4m"
+            r = subprocess.run([BOB, "eval", "-q", "--spp", "8", "--frames", "6", "--set", f"S={first}", *more, "--render", f, "-"],
+                               input=MOVES, text=True, capture_output=True, timeout=60, cwd=self.dir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return f.read_bytes().split(b"FRAME\n")[1:]
+        for more in ((), ("--fast",)):
+            whole, later = film(0, *more), film(5, *more)
+            self.assertNotEqual(whole[4], whole[5])
+            # The film that starts there has nothing from before.
+            self.assertEqual(whole[5], later[0], more)
+
+    def test_a_film_can_be_drawn_and_traced_in_turns(self):
+        for scene in ("a = box(1)\nb = sphere(0.4) | move(t*30,-1,1)\n", "a = box(1) if t > 0.1 else box(1) - box(3)\n"):
+            # The last turns while the shutter is open.
+            for fast in ("t < 0.03", "t > 0.03 and t < 0.1", "t > 0.1), shutter=(1"):
+                r = subprocess.run([BOB, "eval", "-q", "--render", self.dir / "c.y4m", "-"], text=True, capture_output=True, timeout=60, cwd=self.dir,
+                                   input=f"render(size=(64,40), spp=8, frames=6, fps=24, fast=({fast}))\n" + scene)
+                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

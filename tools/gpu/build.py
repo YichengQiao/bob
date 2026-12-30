@@ -187,7 +187,7 @@ def prepare(work, windows):
          ("mod gpu;\npub use gpu::{device, program};", "mod bridge;\nmod gpu;\nmod select;\npub use gpu::program;\npub use select::{choose, devices, halves, render, wanted};"),
          ("pub fn render(sc: &Scene,", "fn render_on(sc: &Scene,"),
          ("    // The CPU adds up the moments of motion blur.\n    let metal = metal && last && moment == 0 && !sc.render.fast;",
-          "    let metal = metal && !sc.render.fast && select::can(parts, moment, last);"),
+          "    let metal = metal && !sc.render.fast && select::can(sc, parts, moment, last);"),
          ("    if metal {\n        return gpu::render(",
           "    if metal {\n        if sc.air.much > rl(0.0) {\n"
           "            let open = if rs.shutter > rl(0.0) { rs.shutter } else { rl(if sc.air.rain { 0.5 } else { 0.25 }) } / sc.air.fps;\n"
@@ -204,12 +204,12 @@ def prepare(work, windows):
           "        return Some(f);\n    }\n"
           "    // Hidden, unless something of it may look out past what hides it.\n"),
          # As the tree of the triangles, Bob's own of the strands is only for measuring the light.
-         ("    c.hair = Bvh::build(tris, attrs, true, threads);",
-          "    c.hair = if c.bvh.quads.is_empty() {\n        Bvh { wides: Vec::new(), quads: Vec::new(), locks: Vec::new(), tris, attrs }\n"
-          "    } else {\n        Bvh::build(tris, attrs, true, threads)\n    };"))
+         ("    c.hair.build(0, true, threads);",
+          "    if !c.bvh.quads.is_empty() {\n        c.hair.build(0, true, threads);\n    }"))
     edit(work / "cli.rs",
+         ("fn path_key(", "pub(crate) fn path_key("),
          ("    let nset = o.sets.len();\n    let mut r = Ok(());\n",
-          "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::halves(&scripts, vs.len(), &exts) {\n            return r.map_err(fail);\n        }\n    }\n"
+          "    if o.metal && exts.iter().any(|e| e == \"png\") {\n        if let Some(r) = render::halves(&scripts, vs.len(), &exts, &o.out_dir) {\n            return r.map_err(fail);\n        }\n    }\n"
           "    let nset = o.sets.len();\n    let mut r = Ok(());\n"),
          ("Opts { metal: true,", "Opts { metal: render::wanted(),"),
          ('                    "metal" | "gpu" => true,\n                    "cpu" => false,\n                    _ => return Err(fail(st("--device expects metal or cpu"))),',

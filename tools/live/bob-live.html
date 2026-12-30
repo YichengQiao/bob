@@ -34,7 +34,10 @@ header a{color:inherit;pointer-events:auto}
 #info strong{color:var(--ink);font-weight:600}
 #low{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 #low>*{pointer-events:auto}
-#tools{display:flex;padding:4px;gap:2px;max-width:100%}
+#flyHelp{padding:5px 10px;text-align:center;font-size:13px}
+#flyHelp span+span{display:none}
+@media(pointer:coarse){#flyHelp span:first-child{display:none}#flyHelp span+span{display:inline}}
+#tools{display:flex;flex-wrap:wrap;justify-content:center;padding:4px;gap:2px;max-width:100%}
 #anim{display:flex;align-items:center;gap:8px;padding:4px 10px 4px 4px;width:min(460px,100%)}
 #anim input{flex:1;min-width:0;accent-color:var(--ink)}
 #anim select{font:inherit;color:inherit;background:var(--panel);border:0;max-width:9em}
@@ -66,7 +69,7 @@ aside h2{flex:1}
 body{flex-direction:column}
 aside{border-left:0;border-top:1px solid var(--line);width:auto!important;height:42%}
 #tools{width:100%;justify-content:space-between}
-#tools button{padding:0 8px;min-height:44px;flex:1}
+#tools button{padding:0 5px;min-height:44px;flex:1}
 #list button{min-height:44px}
 }
 @media(prefers-reduced-motion:reduce){#status.busy::before{animation:none}}
@@ -80,9 +83,11 @@ aside{border-left:0;border-top:1px solid var(--line);width:auto!important;height
 <div id="low">
 <section id="error" class="card" role="alert" hidden><h2>The script has an error</h2><pre id="msg"></pre><pre id="src" class="src"></pre><p id="last"></p></section>
 <div id="anim" class="card" hidden><button id="play" aria-pressed="false">Play</button><select id="clip" aria-label="Animation"></select><input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Time in the animation"><span id="time"></span></div>
+<div id="flyHelp" class="card" hidden>Drag to look · <span>WASD move · Q/E down/up · Shift faster · Esc to orbit</span><span>Pinch to fly · Two fingers to pan</span></div>
 <div id="tools" class="card" role="toolbar" aria-label="View">
 <button id="frame" title="Show everything (F)">Frame</button>
 <button id="camera" title="Back to the script's camera (C)">Camera</button>
+<button id="fly" title="Fly from here (V)" aria-pressed="false" aria-describedby="flyHelp" disabled>Fly</button>
 <button id="wire" title="Show triangle edges (W)" aria-pressed="false">Wire</button>
 <button id="bparts" title="List of parts (P)" aria-pressed="false">Parts</button>
 <button id="render" title="Path trace this view with Bob (R)" aria-pressed="false">Render</button>
@@ -146,16 +151,16 @@ const VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aN;
 layout(location=2) in vec4 i0; layout(location=3) in vec4 i1; layout(location=4) in vec4 i2; layout(location=5) in vec2 iF;
-layout(location=6) in uvec4 aJ; layout(location=7) in vec4 aW;
+layout(location=6) in uvec4 aJ; layout(location=7) in vec4 aW; layout(location=8) in vec2 aT;
 uniform mat4 vp; uniform bool skin; uniform highp sampler2D joints;
-out vec3 P, N; flat out vec2 F;
+out vec3 P, N; out vec2 T; flat out vec2 F;
 mat4 joint(uint j) { int k = int(j) * 4;
   return mat4(texelFetch(joints, ivec2(k & 1023, k >> 10), 0), texelFetch(joints, ivec2((k + 1) & 1023, k >> 10), 0),
     texelFetch(joints, ivec2((k + 2) & 1023, k >> 10), 0), texelFetch(joints, ivec2((k + 3) & 1023, k >> 10), 0)); }
 void main() {
   mat4 m = transpose(mat4(i0, i1, i2, vec4(0, 0, 0, 1)));
   if (skin) m = joint(aJ.x) * aW.x + joint(aJ.y) * aW.y + joint(aJ.z) * aW.z + joint(aJ.w) * aW.w;
-  vec4 w = m * vec4(aP, 1); P = w.xyz; F = iF;
+  vec4 w = m * vec4(aP, 1); P = w.xyz; F = iF; T = aT;
   N = cross(m[1].xyz, m[2].xyz) * aN.x + cross(m[2].xyz, m[0].xyz) * aN.y + cross(m[0].xyz, m[1].xyz) * aN.z;
   gl_Position = vp * w;
 }`;
@@ -201,8 +206,8 @@ vec3 lightAt(int i, vec3 p, out vec3 l) {
 }`;
 const FRAG = `#version 300 es
 precision highp float; precision highp int;
-in vec3 P, N; flat in vec2 F; out vec4 o;
-uniform vec3 eye, emi, sheen, ink; uniform vec4 base, mat; uniform float ior, pulse, thick; uniform mat4 vp;
+in vec3 P, N; in vec2 T; flat in vec2 F; out vec4 o;
+uniform vec3 eye, emi, sheen, ink; uniform vec4 base, mat; uniform sampler2D map, orm, glow; uniform float cut, ior, pulse, thick; uniform mat4 vp;
 uniform highp samplerCube env; uniform vec3 sh[9]; uniform sampler2D back; uniform vec2 res;
 ${TONE}${LIGHT}
 vec3 diffuseSky(vec3 n) { return max(sh[0] + sh[1] * n.y + sh[2] * n.z + sh[3] * n.x + sh[4] * n.x * n.y + sh[5] * n.y * n.z
@@ -212,10 +217,11 @@ float vis(float nl, float nv, float a) { a *= a; return .5 / max(nl * sqrt(nv * 
 vec2 dfg(float r, float nv) { vec4 c = r * vec4(-1, -.0275, -.572, .022) + vec4(1, .0425, 1.04, -.04);
   float a = min(c.x * c.x, exp2(-9.28 * nv)) * c.x + c.y; return vec2(-1.04, 1.04) * a + c.zw; }
 void main() {
+  vec4 C = base * texture(map, T); if (C.a < cut) discard; vec4 M = texture(orm, T);
   vec3 v = normalize(eye - P), n = normalize(N), g = cross(dFdx(P), dFdy(P));
   if (dot(n, g) < 0.) n = -n; // open and mirrored parts are lit from both sides
-  float nv = clamp(dot(n, v), 1e-3, 1.), metal = mat.x, rough = clamp(mat.y, .03, 1.), coat = mat.z, trans = mat.w * (1. - metal);
-  float f = (ior - 1.) / (ior + 1.); vec3 f0 = mix(vec3(f * f), base.rgb, metal), alb = base.rgb * (1. - metal);
+  float nv = clamp(dot(n, v), 1e-3, 1.), metal = mat.x * M.b, rough = clamp(mat.y * M.g, .03, 1.), coat = mat.z, trans = mat.w * (1. - metal);
+  float f = (ior - 1.) / (ior + 1.); vec3 f0 = mix(vec3(f * f), C.rgb, metal), alb = C.rgb * (1. - metal);
   float a = rough * rough, sun = shadow(P + n * thick * .004, n);
   vec3 dif = diffuseSky(n), r = reflect(-v, n), spec, cc = vec3(0), sh2 = vec3(0);
   vec2 e = dfg(rough, nv); vec3 ess = f0 * e.x + e.y;
@@ -232,11 +238,11 @@ void main() {
     sh2 += c * sheen * .25 * pow(1. - nh * nh, 1.5);
   }
   spec *= 1. + f0 * (1. / max(e.x + e.y, .05) - 1.); // light bounced more than once in rough metal
-  vec3 col = (dif * alb * (1. - trans) * (1. - ess) + spec + dif * sheen * pow(1. - nv, 2.) * .5 + sh2) * (1. - cf) + cc + emi;
-  o = vec4(show(col), base.a);
+  vec3 col = (dif * alb * (1. - trans) * (1. - ess) + spec + dif * sheen * pow(1. - nv, 2.) * .5 + sh2) * (1. - cf) + cc + emi * texture(glow, T).rgb;
+  o = vec4(show(col), cut > 0. ? 1. : C.a);
   if (trans > 0.) {
     vec3 t = refract(-v, n, 1. / ior); vec4 q = vp * vec4(P + t * thick, 1); vec2 uv = clamp(q.xy / q.w * .5 + .5, 0., 1.);
-    vec3 b = pow(textureLod(back, uv, rough * 6.).rgb, vec3(2.2)) * base.rgb * trans * (1. - ess) * (1. - cf);
+    vec3 b = pow(textureLod(back, uv, rough * 6.).rgb, vec3(2.2)) * C.rgb * trans * (1. - ess) * (1. - cf);
     o = vec4(pow(min(pow(o.rgb, vec3(2.2)) + b, 1.), vec3(1. / 2.2)), 1);
   }
   float hi = F.x * pulse * (.45 + .4 * pow(1. - nv, 2.)) + F.y * (.04 + .6 * pow(1. - nv, 3.));
@@ -245,7 +251,7 @@ void main() {
 const LINES = `#version 300 es
 precision highp float; in vec3 P, N; flat in vec2 F; uniform vec3 ink; out vec4 o; void main() { o = vec4(ink, .55); }`;
 const NONE = `#version 300 es
-precision highp float; void main() {}`;
+precision highp float; in vec2 T; uniform sampler2D map; uniform float alpha, cut; void main() { if (alpha * texture(map, T).a < (cut > 0. ? cut : .5)) discard; }`;
 const FLOORV = `#version 300 es
 precision highp float; uniform mat4 vp; uniform vec4 floorAt; out vec3 P;
 void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; P = floorAt.xyz + vec3(q.x, 0, q.y) * floorAt.w; gl_Position = vp * vec4(P, 1); }`;
@@ -280,7 +286,7 @@ const UNI = {0x8B5C: (l, v) => gl.uniformMatrix4fv(l, false, v), 0x8B52: (l, v) 
 function set(p, vals) {
   for (const k in vals) { const u = p.u[k]; if (u) (UNI[u[1]] || ((l, v) => gl.uniform1i(l, v)))(u[0], vals[k]); }
 }
-let prog, smap, sfbo, envTex, backTex, backSize = '', white;
+let prog, smap, sfbo, envTex, backTex, backSize = '', white, plain;
 const SM = 2048;
 function setup() {
   prog = {main: program(VERT, FRAG), line: program(VERT, LINES), depth: program(VERT, NONE), floor: program(FLOORV, FLOORF)};
@@ -296,6 +302,8 @@ function setup() {
   envTex = gl.createTexture(); backTex = gl.createTexture(); backSize = '';
   white = gl.createTexture(); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, white);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 1, 1);
+  plain = gl.createTexture(); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, plain); // where a part has no picture
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4).fill(255));
 }
 
 // ---- reading a GLB
@@ -330,6 +338,7 @@ function readGLB(buf) {
     }
     return cache[i] = out;
   };
+  g.picture = i => { const v = g.bufferViews[g.images[i].bufferView]; return new Blob([new Uint8Array(buf, at + (v.byteOffset || 0), v.byteLength)], {type: g.images[i].mimeType}); };
   return g;
 }
 function hash(h, a) {
@@ -340,8 +349,10 @@ function hash(h, a) {
 function material(m = {}) {
   const p = m.pbrMetallicRoughness || {}, e = m.extensions || {}, x = (n, k, d) => (e['KHR_materials_' + n] || {})[k] ?? d;
   const base = p.baseColorFactor || [1, 1, 1, 1], trans = x('transmission', 'transmissionFactor', 0), power = x('emissive_strength', 'emissiveStrength', 1);
-  return {name: m.name || '', glass: trans > 0, blend: m.alphaMode === 'BLEND', u: {
-    base: m.alphaMode === 'BLEND' ? base : [...base.slice(0, 3), 1], mat: [p.metallicFactor ?? 1, p.roughnessFactor ?? 1, x('clearcoat', 'clearcoatFactor', 0), trans],
+  const map = t => t && !t.texCoord ? t.index : undefined;
+  return {name: m.name || '', glass: trans > 0, blend: m.alphaMode === 'BLEND', maps: [map(p.baseColorTexture), map(p.metallicRoughnessTexture), map(m.emissiveTexture)], u: {
+    cut: m.alphaMode === 'MASK' ? m.alphaCutoff ?? .5 : 0, alpha: m.alphaMode ? base[3] : 1,
+    base: m.alphaMode ? base : [...base.slice(0, 3), 1], mat: [p.metallicFactor ?? 1, p.roughnessFactor ?? 1, x('clearcoat', 'clearcoatFactor', 0), trans],
     emi: mulv(m.emissiveFactor || [0, 0, 0], power * ((m.extras || {}).bob_shader ? .08 : 1)), sheen: x('sheen', 'sheenColorFactor', [0, 0, 0]), ior: x('ior', 'ior', 1.5)}};
 }
 // The scene: nodes with world matrices, and batches of instances that share a mesh.
@@ -355,8 +366,8 @@ function build(buf, hints) {
     if (!nor) { nor = new Float32Array(pos.length); for (let i = 0; i < idx.length; i += 3) { const [a, b, c] = [0, 1, 2].map(k => at3(pos, idx[i + k])), n = cross(sub(b, a), sub(c, a)); for (let k = 0; k < 3; k++) for (let j = 0; j < 3; j++) nor[idx[i + k] * 3 + j] += n[j]; } }
     const lo = [1 / 0, 1 / 0, 1 / 0], hi = [-1 / 0, -1 / 0, -1 / 0];
     for (let i = 0; i < pos.length; i++) { const k = i % 3; if (pos[i] < lo[k]) lo[k] = pos[i]; if (pos[i] > hi[k]) hi[k] = pos[i]; }
-    const j = p.attributes.JOINTS_0, w = p.attributes.WEIGHTS_0, md = (g.materials || [])[p.material];
-    return {pos, nor, idx, lo, hi, mat: material(md), joints: j === undefined ? null : g.read(j), weights: w === undefined ? null : Float32Array.from(g.read(w)),
+    const j = p.attributes.JOINTS_0, w = p.attributes.WEIGHTS_0, t = p.attributes.TEXCOORD_0, md = (g.materials || [])[p.material];
+    return {pos, nor, idx, lo, hi, uv: t === undefined ? null : g.read(t), mat: material(md), joints: j === undefined ? null : g.read(j), weights: w === undefined ? null : Float32Array.from(g.read(w)),
       key: hash(hash(hash(5381, pos), idx), nor) + JSON.stringify(md || 0)};
   })();
   for (const [i, n] of (g.nodes || []).entries())
@@ -527,13 +538,14 @@ function lights(s, h) {
 // ---- GPU side of a scene
 function vbo(data, target = gl.ARRAY_BUFFER, use = gl.STATIC_DRAW) { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, use); return b; }
 function upload(s) {
-  s.bufs = []; s.vaos = []; s.texs = []; const keep = b => (s.bufs.push(b), b), done = new Map();
+  s.bufs = []; s.vaos = []; s.texs = []; s.maps = {}; const keep = b => (s.bufs.push(b), b), done = new Map();
   for (const b of s.batches) {
-    const p = b.p; if (!done.has(p)) done.set(p, [keep(vbo(p.pos)), keep(vbo(p.nor))]);
-    const [bp, bn] = done.get(p); b.inst = keep(gl.createBuffer());
+    const p = b.p; if (!done.has(p)) done.set(p, [keep(vbo(p.pos)), keep(vbo(p.nor)), p.uv && keep(vbo(p.uv))]);
+    const [bp, bn, bt] = done.get(p); b.maps = p.uv ? p.mat.maps.map((t, k) => picture(s, t, k !== 1)) : []; b.inst = keep(gl.createBuffer());
     const vao = index => {
       const v = gl.createVertexArray(); s.vaos.push(v); gl.bindVertexArray(v);
       for (const [i, q] of [[0, bp], [1, bn]]) { gl.bindBuffer(gl.ARRAY_BUFFER, q); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 0, 0); }
+      if (bt) { gl.bindBuffer(gl.ARRAY_BUFFER, bt); gl.enableVertexAttribArray(8); gl.vertexAttribPointer(8, 2, p.uv instanceof Float32Array ? gl.FLOAT : p.uv instanceof Uint8Array ? gl.UNSIGNED_BYTE : gl.UNSIGNED_SHORT, true, 0, 0); }
       gl.bindBuffer(gl.ARRAY_BUFFER, b.inst);
       for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(2 + i); gl.vertexAttribPointer(2 + i, i < 3 ? 4 : 2, gl.FLOAT, false, 56, i * 16); gl.vertexAttribDivisor(2 + i, 1); }
       if (b.skin) {
@@ -557,7 +569,22 @@ function upload(s) {
   gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   s.dirty = true;
 }
-function free(s) { s.bufs.forEach(b => gl.deleteBuffer(b)); s.vaos.forEach(b => gl.deleteVertexArray(b)); s.texs.forEach(b => gl.deleteTexture(b)); }
+// The texture i of the file, white until its picture is there.
+function picture(s, i, colour) {
+  if (i === undefined) return plain;
+  const id = i + '_' + colour; if (s.maps[id]) return s.maps[id];
+  const t = s.maps[id] = gl.createTexture(), {source, sampler} = s.g.textures[i], q = (s.g.samplers || [])[sampler] || {}; s.texs.push(t);
+  const fill = im => {
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, t); const f = colour ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+    if (!im) { gl.texImage2D(gl.TEXTURE_2D, 0, f, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4).fill(255)); return; }
+    gl.texImage2D(gl.TEXTURE_2D, 0, f, gl.RGBA, gl.UNSIGNED_BYTE, im); gl.generateMipmap(gl.TEXTURE_2D);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, q.wrapS || gl.REPEAT], [gl.TEXTURE_WRAP_T, q.wrapT || gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  };
+  fill(null);
+  createImageBitmap(s.g.picture(source), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'}).then(im => { if (s.texs.includes(t)) { fill(im); s.dirty = true; draw(); } }, () => {});
+  return t;
+}
+function free(s) { s.bufs.forEach(b => gl.deleteBuffer(b)); s.vaos.forEach(b => gl.deleteVertexArray(b)); s.texs.forEach(b => gl.deleteTexture(b)); s.texs = []; }
 function instances(s) { // after anything moved, was hidden, picked or changed
   for (const b of s.batches) {
     const d = []; b.n = 0;
@@ -575,7 +602,8 @@ function instances(s) { // after anything moved, was hidden, picked or changed
 }
 function drawBatch(p, b, lines) {
   if (!b.n) return;
-  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, b.tex || white); set(p, {skin: b.skin ? 1 : 0});
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, b.tex || white); set(p, {skin: b.skin ? 1 : 0, map: 4, orm: 5, glow: 6});
+  for (let i = 0; i < 3; i++) { gl.activeTexture(gl.TEXTURE4 + i); gl.bindTexture(gl.TEXTURE_2D, b.maps[i] || plain); }
   if (lines && !b.edges) {
     const i = b.p.idx, seen = new Set(), e = [], nv = b.p.pos.length / 3;
     for (let k = 0; k < i.length; k++) { const a = i[k], c = i[k % 3 === 2 ? k - 2 : k + 1], q = Math.min(a, c) * nv + Math.max(a, c); if (i.length > 9e5 || !seen.has(q)) { if (i.length <= 9e5) seen.add(q); e.push(a, c); } }
@@ -594,11 +622,42 @@ const eyeOf = c => add(c.at, dirOf(c), c.dist);
 const halfTan = (c, asp) => c.tan * Math.max(1, (c.aspect || 1) / asp);
 const draw = () => { if (!need) { need = true; requestAnimationFrame(frame); } };
 const aspect = () => (canvas.clientWidth || 1) / (canvas.clientHeight || 1);
+// Fly keeps the eye still when turning. Keep the same target and distance representation
+// as orbit so picking, path tracing and switching back all see the same view.
+let flying = false, flightTime = 0;
+const held = new Set();
+function fly(on) {
+  if (on === flying) return;
+  flying = on; held.clear(); press('fly', on); $('flyHelp').hidden = !on;
+  if (on) { goal = {...cam}; moved = true; }
+  else snap();
+  draw();
+}
+function turn(yaw, pitch) {
+  const eye = flying && eyeOf(goal);
+  goal.yaw += yaw; goal.pitch = Math.max(-1.55, Math.min(1.55, goal.pitch + pitch));
+  if (flying) goal.at = add(eye, dirOf(goal), -goal.dist);
+}
+function zoom(logScale) {
+  if (flying) goal.at = add(goal.at, dirOf(goal), goal.dist * .45 * Math.max(-.5, Math.min(.5, logScale)));
+  else goal.dist = Math.max(scene.rad * 1e-3, Math.min(scene.rad * 60, goal.dist * Math.exp(logScale)));
+}
+function travel() {
+  const now = performance.now(), dt = Math.min(.1, (now - flightTime) / 1000); flightTime = now;
+  const x = held.has('d') - held.has('a'), y = held.has('e') - held.has('q'), z = held.has('w') - held.has('s');
+  if (!x && !y && !z) return;
+  const r = [Math.cos(goal.yaw), 0, -Math.sin(goal.yaw)], f = mulv(dirOf(goal), -1);
+  const step = goal.dist * dt * (held.has('shift') ? .75 : .25) / Math.hypot(x, y, z);
+  goal.at = add(add(add(goal.at, r, step * x), cross(r, f), step * y), f, step * z);
+  draw();
+}
 function fit(lo, hi) {
+  fly(false);
   const t = halfTan(goal, aspect()), r = Math.max(len(sub(hi, lo)) / 2, scene.rad * .01), a = Math.atan(t * Math.min(1, aspect()));
   goal.at = mulv(add(lo, hi), .5); goal.dist = r / Math.sin(a) * 1.1; draw();
 }
 function scriptCamera() {
+  fly(false);
   const n = scene.nodes.find(n => n.camera !== undefined); moved = false;
   if (!n) { Object.assign(goal, {yaw: Math.atan2(1, 1.35), pitch: Math.asin(.95 / Math.hypot(1, 1.35, .95)), tan: Math.tan(20 * Math.PI / 180), aspect: 4 / 3}); return fit(scene.lo, scene.hi); }
   const m = n.world, pos = [m[12], m[13], m[14]], f = norm(vector(m, [0, 0, -1])), p = scene.g.cameras[n.camera].perspective;
@@ -615,10 +674,11 @@ function frame(now) {
   const s = scene, bg = css('--bg'), ink = css('--ink');
   gl.viewport(0, 0, W, H); gl.clearColor(...bg, 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); if (!s) return;
   if (playing && s.clips[clip]) { clock = (clock + dt) % (s.clips[clip].end || 1); animate(s, clip, clock); s.dirty = true; showTime(); draw(); }
-  const k = calm ? 1 : 1 - Math.exp(-dt * 20); let rest = 0;
+  if (held.size) travel();
+  const k = calm || flying ? 1 : 1 - Math.exp(-dt * 20); let rest = 0;
   for (const q of ['yaw', 'pitch', 'dist', 'tan', 'aspect']) { const d = goal[q] - cam[q]; cam[q] += d * k; rest += Math.abs(d) / (q === 'dist' ? goal.dist : 1); }
   cam.at = mix3(cam.at, goal.at, k); rest += len(sub(goal.at, cam.at)) / goal.dist;
-  if (rest > 1e-4) draw(); else snap();
+  if (k < 1 && rest > 1e-4) draw(); else snap();
   const pulse = Math.max(0, 1 - (now - pulseAt) / 1100); if (pulse > 0) draw(); else if (s.fresh) { s.parts.forEach(n => { n.fresh = false; }); s.fresh = false; s.dirty = true; }
   if (s.dirty) instances(s);
   const eye = eyeOf(cam), fwd = mulv(dirOf(cam), -1), r = [Math.cos(cam.yaw), 0, -Math.sin(cam.yaw)], u = cross(r, fwd), asp = W / H, t = halfTan(cam, asp);
@@ -630,7 +690,7 @@ function frame(now) {
   if (s.dirty && s.key >= 0) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, sfbo); gl.viewport(0, 0, SM, SM); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(prog.depth); set(prog.depth, {vp: s.lvp, joints: 3});
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 4);
-    for (const b of s.batches) if (!b.p.mat.glass && b.p.mat.u.base[3] > .5) drawBatch(prog.depth, b);
+    for (const b of s.batches) if (!b.p.mat.glass) { set(prog.depth, {alpha: b.p.mat.u.alpha, cut: b.p.mat.u.cut}); drawBatch(prog.depth, b); }
     gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
   }
   s.dirty = false;
@@ -689,7 +749,6 @@ function select(n) { picked = n; if (scene) scene.dirty = true; info(); listPart
 
 // ---- pointers: drag turns, right drag or two fingers move, pinch and wheel zoom
 const ptr = new Map(); let tap = null, lastTap = null;
-const clampView = () => { goal.pitch = Math.max(-1.55, Math.min(1.55, goal.pitch)); goal.dist = Math.max(scene.rad * 1e-3, Math.min(scene.rad * 60, goal.dist)); moved = true; draw(); };
 function pan(dx, dy) { const k = 2 * goal.dist * halfTan(goal, aspect()) / canvas.clientHeight, f = mulv(dirOf(goal), -1), r = [Math.cos(goal.yaw), 0, -Math.sin(goal.yaw)]; goal.at = add(add(goal.at, r, -dx * k), cross(r, f), dy * k); }
 canvas.addEventListener('pointerdown', e => {
   canvas.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]);
@@ -701,12 +760,12 @@ canvas.addEventListener('pointermove', e => {
   if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 6) return;
   tap = null;
   if (ptr.size === 1) {
-    if (e.buttons & 6 || e.shiftKey) pan(dx, dy); else { goal.yaw -= dx * .008; goal.pitch += dy * .008; }
+    if (e.buttons & 6 || e.shiftKey && !flying) pan(dx, dy); else turn(-dx * .008, dy * .008);
   } else if (ptr.size === 2) {
     const o = [...ptr].find(([i]) => i !== e.pointerId)[1], a = Math.hypot(p[0] - o[0], p[1] - o[1]), b = Math.hypot(e.clientX - o[0], e.clientY - o[1]);
-    if (a > 1 && b > 1) goal.dist *= a / b; pan(dx / 2, dy / 2);
+    if (a > 1 && b > 1) zoom(Math.log(a / b)); pan(dx / 2, dy / 2);
   }
-  ptr.set(e.pointerId, [e.clientX, e.clientY]); clampView();
+  ptr.set(e.pointerId, [e.clientX, e.clientY]); moved = true; draw();
 });
 const drop = e => {
   if (!ptr.delete(e.pointerId) || !scene) return;
@@ -719,7 +778,7 @@ const drop = e => {
 };
 canvas.addEventListener('pointerup', drop); canvas.addEventListener('pointercancel', drop);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
-canvas.addEventListener('wheel', e => { e.preventDefault(); if (!scene) return; goal.dist *= Math.exp(Math.max(-80, Math.min(80, e.deltaY * (e.deltaMode ? 24 : 1))) * (e.ctrlKey ? .01 : .0016)); clampView(); }, {passive: false});
+canvas.addEventListener('wheel', e => { e.preventDefault(); if (!scene) return; zoom(Math.max(-80, Math.min(80, e.deltaY * (e.deltaMode ? 24 : 1))) * (e.ctrlKey ? .01 : .0016)); moved = true; draw(); }, {passive: false});
 addEventListener('gesturestart', e => e.preventDefault()); // Safari's page zoom
 function focusPart(n) { if (picked !== n) select(n); fit(n.lo, n.hi); moved = true; }
 
@@ -764,15 +823,30 @@ const press = (id, on) => $(id).setAttribute('aria-pressed', on);
 function panel(id, btn, on = $(id).hidden) { $(id).hidden = !on; press(btn, on); if (id === 'parts') listParts(); draw(); }
 $('frame').onclick = () => { if (scene) { select(null); fit(scene.lo, scene.hi); moved = true; } };
 $('camera').onclick = () => scene && scriptCamera();
+$('fly').onclick = () => fly(!flying);
 $('wire').onclick = () => { wire = !wire; press('wire', wire); draw(); };
 $('bparts').onclick = $('xparts').onclick = () => { if (innerWidth <= 720) panel('shot', 'render', false); panel('parts', 'bparts'); };
 $('all').onclick = () => { scene && scene.parts.forEach(p => { p.show = true; }); if (scene) scene.dirty = true; listParts(); draw(); };
 addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT/.test(e.target.tagName)) return;
-  const b = {f: 'frame', c: 'camera', w: 'wire', p: 'bparts', r: 'render'}[e.key.toLowerCase()], a = {ArrowLeft: [-.15, 0], ArrowRight: [.15, 0], ArrowUp: [0, .1], ArrowDown: [0, -.1]}[e.key];
-  if (b) $(b).click(); else if (a && scene && !e.target.closest('aside')) { goal.yaw += a[0]; goal.pitch += a[1]; clampView(); e.preventDefault(); }
-  else if (e.key === ' ' && e.target.tagName !== 'BUTTON' && scene && scene.clips.length) { $('play').click(); e.preventDefault(); }
+  const key = e.key.toLowerCase();
+  if (key === 'v' || flying && key === 'escape') { if (!e.repeat) $('fly').click(); return; }
+  if (flying && /^(w|a|s|d|q|e|shift)$/.test(key)) {
+    if (!e.repeat) { travel(); held.add(key); draw(); }
+    return;
+  }
+  const b = {f: 'frame', c: 'camera', w: 'wire', p: 'bparts', r: 'render'}[key], a = {ArrowLeft: [-.15, 0], ArrowRight: [.15, 0], ArrowUp: [0, .1], ArrowDown: [0, -.1]}[e.key];
+  if (b) { if (!e.repeat) $(b).click(); }
+  else if (a && scene && !e.target.closest('aside')) {
+    const k = flying ? -1 : 1; turn(k * a[0], k * a[1]); moved = true; draw(); e.preventDefault();
+  } else if (e.key === ' ' && e.target.tagName !== 'BUTTON' && scene && scene.clips.length) { $('play').click(); e.preventDefault(); }
 });
+addEventListener('keyup', e => {
+  const key = e.key.toLowerCase();
+  if (held.has(key)) { travel(); held.delete(key); draw(); }
+});
+addEventListener('blur', () => held.clear());
+document.addEventListener('visibilitychange', () => held.clear());
 // Animation
 function showTime() { const end = scene.clips[clip].end || 1; $('scrub').value = clock / end; $('time').textContent = clock.toFixed(1) + ' / ' + end.toFixed(1) + ' s'; }
 function play(on) { playing = on; $('play').textContent = on ? 'Pause' : 'Play'; press('play', on); last = performance.now(); draw(); }
@@ -801,7 +875,7 @@ function show(buf, rev) {
     for (const n of s.parts) { const o = was.get(n.key); if (!o || o.sum !== n.sum) { n.fresh = s.fresh = true; fresh.push(n.name); } if (o) n.show = o.show; }
     picked = picked && names.get(picked.key) || null; if (gl) free(old);
   }
-  scene = s; if (s.fresh) pulseAt = performance.now();
+  scene = s; $('fly').disabled = false; if (s.fresh) pulseAt = performance.now();
   clips(s, old);
   if (first || !moved) { scriptCamera(); if (first) snap(); }
   s.dirty = true; shownRev = rev; $('hello').hidden = true; info(); listParts(); draw();
@@ -832,10 +906,19 @@ function shot() {
   if (shot.n !== r.n) { shot.n = r.n; img.src = saved ? saved.picture : url('render.png?n=' + r.n); img.hidden = false; }
   note.textContent = 'Path traced by Bob in ' + (r.ms / 1000).toFixed(1) + ' s, ' + r.what + (!saved && r.rev !== state.rev ? '. The script has changed since.' : '');
 }
+// The comparison pane is beside the canvas on desktop and below it on mobile.
+// Reconstruct the current unsplit view, even for Again/Finer after a resize.
+function renderAspect() {
+  const view = canvas.getBoundingClientRect(), pane = $('shot').getBoundingClientRect();
+  const wide = innerWidth > 720;
+  const w = Math.round(view.width + (wide ? pane.width : 0));
+  const h = Math.round(view.height + (wide ? 0 : pane.height));
+  return (w || 1) / (h || 1);
+}
 async function render(fine) {
   if (saved) { if (innerWidth <= 720) panel('parts', 'bparts', false); panel('shot', 'render', true); return; }
   if (innerWidth <= 720) panel('parts', 'bparts', false); panel('shot', 'render', true); if (state.render && state.render.status === 'busy') return;
-  const flip = p => [p[0], -p[2], p[1]], a = aspect(), b = {fine: !!fine, aspect: Math.max(.4, Math.min(2.5, moved ? a : goal.aspect || 4 / 3))};
+  const flip = p => [p[0], -p[2], p[1]], a = renderAspect(), b = {fine: !!fine, aspect: Math.max(.4, Math.min(2.5, moved ? a : goal.aspect || 4 / 3))};
   if (scene && (moved || !scene.g.cameras)) b.view = {at: flip(eyeOf(goal)), look: flip(goal.at), fov: 2 * Math.atan(halfTan(goal, b.aspect)) * 180 / Math.PI};
   shot.t = performance.now(); $('note').textContent = 'Rendering'; $('pic').className = 'busy';
   try { const r = await fetch(url('render'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)}); if (!r.ok) throw new Error(await r.text()); }

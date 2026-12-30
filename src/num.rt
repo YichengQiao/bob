@@ -192,7 +192,7 @@ pub fn put_digits(n: u64, width: usize, out: &mut String) {
         v /= 10;
     }
     if let Some(b) = buf.get(i..) {
-        put!(*out, std::str::from_utf8(b).unwrap_or(""));
+        put!(*out, kernel::text(b).unwrap_or(""));
     }
 }
 
@@ -202,14 +202,14 @@ pub fn put_f64(x: f64, out: &mut String) {
     let bits = x.to_bits();
     let a = bits & 0x7fff_ffff_ffff_ffff;
     if a > 0x7ff0_0000_0000_0000 {
-        put!(*out, "NaN");
+        put!(*out, t!("NaN"));
         return;
     }
     if bits != a {
         put!(*out, '-');
     }
     if a == 0x7ff0_0000_0000_0000 {
-        put!(*out, "inf");
+        put!(*out, t!("inf"));
         return;
     }
     if a == 0 {
@@ -273,6 +273,7 @@ pub fn put_fixed(x: f64, prec: usize, out: &mut String) {
         for c in digits.iter().rev() {
             put!(*out, *c as char);
         }
+        free!(digits);
     }
     let (mut whole, mut part) = (0u64, 0u64);
     if e <= 0 && e > -128 {
@@ -380,6 +381,7 @@ pub fn parse_f64(s: &str) -> Option<f64> {
     let mut n = 0usize;
     let (mut d, mut e, mut any, mut dot) = (0u64, 0i32, false, false);
     loop {
+        crate::math::calm();
         let c = byte(b, i);
         if c == b'.' && !dot {
             dot = true;
@@ -432,9 +434,9 @@ pub fn parse_f64(s: &str) -> Option<f64> {
         }
     } else {
         let w = lower(s.get(i..).unwrap_or(""));
-        x = if is(&w, "nan") {
+        x = if w!("nan").is(&w) {
             f64::NAN
-        } else if is(&w, "inf") || is(&w, "infinity") {
+        } else if w!("inf").is(&w) || w!("infinity").is(&w) {
             f64::INFINITY
         } else {
             return None;

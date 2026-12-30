@@ -131,7 +131,7 @@ impl Track {
             return Ok(None);
         };
         if !self.active() {
-            if let Some(m) = crate::anim::motion(&base.verts, &now.verts) {
+            if let Some(m) = crate::anim::motion(&base.verts, &mut [(0, rl(0.0)); 3], true, &now.verts) {
                 return Ok(Some(m));
             }
             for m in path {

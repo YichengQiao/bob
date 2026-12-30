@@ -79,9 +79,15 @@ def rgb8(im):
     clipped: convert("RGB") turns every value over 255 into white."""
     if im.mode == "F":
         vals = array.array("f", im.tobytes())
-        hi = max(vals, default=0.0)
+        # NoData samples in floating-point maps must not set the scale.
+        hi = max((v for v in vals if math.isfinite(v)), default=0.0)
         scale = 255 / hi if hi > 1 else 255
-        im = Image.frombytes("L", im.size, bytes(min(255, max(0, round(v * scale))) for v in vals))
+        def to_byte(v):
+            if not math.isfinite(v):
+                return 255 if v > 0 else 0  # +inf is white; -inf and NaN are black.
+            return min(255, max(0, round(v * scale)))
+
+        im = Image.frombytes("L", im.size, bytes(to_byte(v) for v in vals))
     elif im.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
         # The high byte is exactly v >> 8, without expanding each sample to 32 bits.
         big = im.mode == "I;16B" or (im.mode == "I;16N" and sys.byteorder == "big")

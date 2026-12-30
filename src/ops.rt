@@ -7,7 +7,7 @@ use crate::csg::*;
 use crate::inset::*;
 use crate::math::*;
 use crate::mesh::*;
-use crate::text::{fail, Fail, st, which};
+use crate::text::{among, fail, Fail, st, which};
 
 #[derive(Drop)]
 pub struct EdgeInfo {
@@ -25,7 +25,7 @@ pub fn runs(f: &Vec<u32>, a: u32, b: u32) -> bool {
     let k = f.len();
     for i in 0..k {
         calm();
-        if (*f.at(i)) == a && (*f.at((i.up()) % k)) == b {
+        if (*f.far(i)) == a && (*f.far((i.up()) % k)) == b {
             return true;
         }
     }
@@ -215,8 +215,8 @@ fn chain(mut es: Vec<(V3, V3, V3, V3)>, tol: Real) -> Vec<(V3, V3, V3, V3)> {
         let mut i = 0;
         while i < es.len() {
             let mut j = i;
-            while *own.at(i) as usize == i && j < es.len() {
-                let (a1, b1, n11, n12) = (*es.at(i));
+            while *own.far(i) as usize == i && j < es.len() {
+                let (a1, b1, n11, n12) = (*es.far(i));
                 meeting(&at, a1, b1, tol, &mut near);
                 for c in near.iter_mut() {
                     *c = find(&mut own, *c as usize / 2).u32_in();
@@ -225,11 +225,12 @@ fn chain(mut es: Vec<(V3, V3, V3, V3)>, tol: Real) -> Vec<(V3, V3, V3, V3)> {
                 let from = j;
                 j = es.len();
                 for k in &near {
+                    crate::math::calm();
                     let k = *k as usize;
                     if k <= from {
                         continue;
                     }
-                    let (a2, b2, n21, n22) = *es.at(k);
+                    let (a2, b2, n21, n22) = *es.far(k);
                     let meet = |p: V3, q: V3| p.to(q) < tol;
                     let joined = if meet(b1, a2) {
                         Some((a1, b2))
@@ -263,8 +264,8 @@ fn chain(mut es: Vec<(V3, V3, V3, V3)>, tol: Real) -> Vec<(V3, V3, V3, V3)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < es.len() {
-        if *own.at(i) as usize == i {
-            out.put(*es.at(i));
+        if *own.far(i) as usize == i {
+            out.put(*es.far(i));
         }
         i = i.plus(1);
     }
@@ -360,7 +361,7 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     // On a smooth convex prism (a cylinder), whichever way it lies, all sharp edges are on its
     // rims, and take the rule for rims. One of the faces at the first edge is a cap.
     let (mut sel, mut ax) = (sel, v3(rl(0.0), rl(0.0), rl(1.0)));
-    if convex && matches!(sel, "all" | "convex") {
+    if convex && among(sel, "all convex") {
         for a in [ax, es[0].2, es[0].3] {
             let s = level_rims(m, &es, a, tol);
             if !s.is_empty() {
@@ -372,11 +373,11 @@ pub fn bevel(m: &Mesh, sel: &str, w: Real, segs: usize) -> BoxMesh {
     let flat_prism = sharp.iter().all(|e| upright(e.2, ax) && upright(e.3, ax));
     // The z selectors (vertical, horizontal, top, bottom, outer and the rims) start with these letters.
     let prism = matches!(sel.bytes().next(), Some(b'v' | b'h' | b't' | b'b' | b'o' | b'r')) && flat_prism;
-    let (top, bot) = match sel {
-        "top_rim" | "top" => (true, false),
-        "bottom_rim" | "bottom" => (false, true),
-        "outer_rim" | "rims" | "rim" | "all" => (true, true),
-        "horizontal" => (prism, prism),
+    let (top, bot) = match which(sel, "top_rim top bottom_rim bottom outer_rim rims rim all horizontal") {
+        0 | 1 => (true, false),
+        2 | 3 => (false, true),
+        4..=7 => (true, true),
+        8 => (prism, prism),
         _ => (false, false),
     };
     // Rims of a z prism are held, as Sculta holds them, to the height (0.45 of it for both,
@@ -915,6 +916,7 @@ pub fn crosses(p: &Vec<(Real, Real)>) -> bool {
         let (lo, hi) = *g.boxes.at(i);
         g.candidates(lo, hi, rl(0.0), &mut near);
         for j in &near {
+            crate::math::calm();
             let j = *j as usize;
             found = found || j > i.plus(1) && (i > 0 || j.plus(1) < n) && seg_cross(end(i), end(i.plus(1)), end(j), end(j.plus(1)));
         }
@@ -994,7 +996,7 @@ fn inset_dirs(p: &Vec<(Real, Real)>, limit_miters: bool) -> Vec<V3> {
         let (b, u1, u2, _, _) = corner(p, i);
         let den = 1.0 - u1.0 * u2.0 - u1.1 * u2.1;
         let dir = if limit_miters && den < rl(0.1) {
-            mean.sub(v3(b.0, b.1, rl(0.0))).norm()
+            mean.sub_far(&v3(b.0, b.1, rl(0.0))).norm()
         } else {
             v3((u1.1 - u2.1) / den, (u2.0 - u1.0) / den, rl(0.0))
         };
@@ -1050,10 +1052,10 @@ fn inset(p: &Vec<(Real, Real)>, dirs: &Vec<V3>, d: Real) -> Vec<(Real, Real)> {
 #[inline(never)]
 fn rim_rings(p: &Vec<(Real, Real)>, z0: Real, z1: Real, w: Real, segs: usize, top: bool, bot: bool, cap: &Vec<(Real, Real)>) -> Option<BoxMesh> {
     let n = p.len();
-    let w = fmin(w, (z1 - z0) * if top && bot { 0.45 } else { 0.9 });
+    let w = fmin_far(w, (z1 - z0) * if top && bot { 0.45 } else { 0.9 });
     let mut dirs = if cap.is_empty() { inset_dirs(p, true) } else { Vec::new() };
     let w = if cap.is_empty() { rim_width(p, &dirs, w) } else { w };
-    let mut end = if cap.is_empty() { inset(p, &dirs, w) } else { cap.clone() };
+    let mut end = if cap.is_empty() { inset(p, &dirs, w) } else { copied(cap) };
     if crosses(&end) {
         return None;
     }
@@ -1121,7 +1123,7 @@ fn bevel_profile(pa: V3, pb: V3, n1: V3, n2: V3, w1: Real, w2: Real, segs: usize
 /// Rational quadratic through a and b, with the corner at the origin.
 fn bevel_arc(a: V3, b: V3, dot: Real, segs: usize) -> Vec<V3> {
     let mut prof: Vec<V3> = vec![a];
-    let weight = (clamp(dot, rl(-1.0), rl(1.0)).acos() * 0.5).sin();
+    let weight = (clamp_far(dot, rl(-1.0), rl(1.0)).acos() * 0.5).sin();
     for i in 1..segs {
         let t = rl(i.f64()) / segs.f64();
         let w0 = (1.0 - t) * (1.0 - t);
@@ -1169,7 +1171,7 @@ fn bends_in(es: &Vec<(V3, V3, V3, V3)>, a: usize, b: usize) -> bool {
     let d = end_of(es, a).sub(end_of(es, a ^ 1)).norm();
     let f = end_of(es, b ^ 1).sub(end_of(es, b)).norm();
     let j = rl(1.0 - 1e-9);
-    d.dot_far(&f) > rl(0.7071) && f.dot_far(&n1.add(n2)) > rl(1e-6) && fmax(fmax(n1.dot_far(&m1), n1.dot_far(&m2)), fmax(n2.dot_far(&m1), n2.dot_far(&m2))) > j
+    d.dot_far(&f) > rl(0.7071) && f.dot_far(&n1.add(n2)) > rl(1e-6) && fmax_far(fmax_far(n1.dot_far(&m1), n1.dot_far(&m2)), fmax_far(n2.dot_far(&m1), n2.dot_far(&m2))) > j
 }
 
 /// Edge code / 2 of a chain (see bevel), run from pa to pb if code is odd: its start, end,
@@ -1558,9 +1560,9 @@ fn add_sides(e: &Vec<Rim>, norm: &Vec<V3>, pos: &Vec<(V3, V3)>, o: &mut Mesh, ba
         let mut k = h;
         while e.far(k).0 != usize::MAX && !(*seen.far(k)) {
             if k == h {
-                starts.at_mut(e.far(h).2).put(h.u32());
+                starts.far_mut(e.far(h).2).put(h.u32());
             }
-            (*seen.at_mut(k)) = true;
+            (*seen.far_mut(k)) = true;
             k = e.far(k).1;
         }
         h = h.plus(1);
@@ -1595,7 +1597,6 @@ fn add_sides(e: &Vec<Rim>, norm: &Vec<V3>, pos: &Vec<(V3, V3)>, o: &mut Mesh, ba
 
 /// Offsets every vertex inward by t along its face planes; false when that turns the solid or some
 /// of its faces inside out.
-#[inline(never)]
 pub fn offset_inward(m: &Mesh, t: Real) -> (BoxMesh, bool) {
     let mut out = offset_raw(m, t, rl(0.0), rl(-1.0), rl(0.1));
     let (lo, hi) = out.bbox();
@@ -1670,7 +1671,7 @@ fn offset_raw(m: &Mesh, t: Real, top: Real, tol: Real, most: Real) -> BoxMesh {
             avg = avg.add(*q);
         }
         // Twice as far as the average normal has to go to meet the offset planes, squared.
-        let far = 4.0 * t * t * rl(ns.len().times(ns.len()).f64()) / fmax(avg.len2(), rl(0.01));
+        let far = 4.0 * t * t * rl(ns.len().times(ns.len()).f64()) / fmax_far(avg.len2(), rl(0.01));
         let guess = p.sub(avg.norm().mul(t));
         let mut reg = rl(1e-10);
         loop {
@@ -1727,7 +1728,7 @@ fn offset_raw(m: &Mesh, t: Real, top: Real, tol: Real, most: Real) -> BoxMesh {
             let e = (*ns.at(0)).cross_far(&(*ns.at(1))).norm();
             let p = m.verts[i];
             // The corner reached walking along d through such vertices.
-            let corner = |d: V3| -> Option<usize> {
+            let corner = |d: V3| -> Option<usize>  {crate::math::by(&|| {
                 let mut cur = i;
                 let mut steps = 0;
                 while steps < n {
@@ -1749,7 +1750,7 @@ fn offset_raw(m: &Mesh, t: Real, top: Real, tol: Real, most: Real) -> BoxMesh {
                     cur = nxt;
                 }
                 None
-            };
+            })};
             if let (Some(ca), Some(cb)) = (corner(e.neg()), corner(e)) {
                 let pa = (*m.verts.at(ca));
                 let ab = (*m.verts.at(cb)).sub(pa);
@@ -1807,7 +1808,7 @@ fn convex_planes(m: &Mesh) -> Option<Vec<(V3, Real)>> {
     // Neighbours in the list are mostly neighbours in space: 32 at a time behind a plane.
     let mut groups: Vec<Side> = Vec::new();
     for c in m.verts.chunks(32) {
-        groups.put(side(c.to_vec()));
+        groups.put(side(copied(c)));
     }
     let ahead = |n: V3, w: Real, g: &Side| !g.behind(n, w) && g.v.iter().any(|p| n.dot_far(p) - w > tol);
     let beyond = planes.iter().any(|(n, w)| groups.iter().any(|g| ahead(*n, *w, g)));
@@ -1871,7 +1872,7 @@ fn side(v: Vec<V3>) -> Side {
         calm();
         c = c.add(*p);
     }
-    c = c.mul(rl(1.0) / v.len().max(1).f64());
+    c = c.mul_far(rl(1.0) / v.len().max(1).f64());
     let mut r = rl(0.0);
     for p in &v {
         r = r.max(p.to(c));
@@ -2121,7 +2122,6 @@ fn no_wall(m: &Mesh, inner: &Mesh, out: &Mesh, below: Real, eps: Real) -> bool {
     let mut cap = 64;
     // Room for all: `out` can be the smallest.
     while cap / 2 < m.verts.len().plus(inner.verts.len()).plus(out.verts.len()) {
-        calm();
         cap = cap.times(2);
     }
     let mut set = filled(cap, 0);
@@ -2277,7 +2277,6 @@ fn catmull_clark(m: &Mesh, crease: Real) -> BoxMesh {
     for (fi, f) in m.faces.iter().enumerate() {
         let k = f.len();
         for i in 0..k {
-            calm();
             let cur = f[i];
             let last = edge(f[(i + k - 1) % k], cur);
             out.quad(cur, edge(cur, f[(i + 1) % k]), fbase.plus(fi).u32(), last);
@@ -2429,7 +2428,6 @@ pub fn deform(m: &Mesh, md: usize, ax: usize, ang: Real, k: Real, steps: usize, 
         arm = span / g.abs() + sz.dot(db) * 0.5;
         only = da;
         for t in &tris.1 {
-            calm();
             let at = |i: usize| *tris.0.far(*t.at(i) as usize);
             let n = tri_normal(at(0), at(1), at(2));
             let (z, all) = (n.dot(dz) * n.dot(dz), n.len2());

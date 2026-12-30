@@ -73,12 +73,16 @@ def _glb(stream, data, name):
         out[:, 0], out[:, 1], out[:, 2] = array[:, 0], array[:, 2], -array[:, 1]
         return out
 
-    p, n = y_up(data["vertices"]), y_up(data["normals"])
-    ids = np.arange(len(p), dtype="<u4")
+    p, n = data["vertices"], data["normals"]
+    # Bounds in Y-up coordinates. Negating Y swaps its minimum and maximum.
+    x, y, z = p.T
+    lo = np.array([x.min(), z.min(), -y.max()], dtype="<f4")
+    hi = np.array([x.max(), z.max(), -y.min()], dtype="<f4")
+    pb, nb, ib = len(p) * 12, len(n) * 12, len(p) * 4
     m = data["materials"][0].copy()
     m.pop("round", None)
     primitive = {"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": 0}
-    length = p.nbytes + n.nbytes + ids.nbytes
+    length = pb + nb + ib
     doc = {
         "asset": {"version": "2.0", "generator": "Bob CUDA"},
         "scene": 0,
@@ -88,12 +92,12 @@ def _glb(stream, data, name):
         "materials": [m],
         "buffers": [{"byteLength": length}],
         "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": p.nbytes, "target": 34962},
-            {"buffer": 0, "byteOffset": p.nbytes, "byteLength": n.nbytes, "target": 34962},
+            {"buffer": 0, "byteOffset": 0, "byteLength": pb, "target": 34962},
+            {"buffer": 0, "byteOffset": pb, "byteLength": nb, "target": 34962},
             {
                 "buffer": 0,
-                "byteOffset": p.nbytes + n.nbytes,
-                "byteLength": ids.nbytes,
+                "byteOffset": pb + nb,
+                "byteLength": ib,
                 "target": 34963,
             },
         ],
@@ -103,11 +107,11 @@ def _glb(stream, data, name):
                 "componentType": 5126,
                 "count": len(p),
                 "type": "VEC3",
-                "min": p.min(axis=0).tolist(),
-                "max": p.max(axis=0).tolist(),
+                "min": lo.tolist(),
+                "max": hi.tolist(),
             },
             {"bufferView": 1, "componentType": 5126, "count": len(n), "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5125, "count": len(ids), "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5125, "count": len(p), "type": "SCALAR"},
         ],
     }
     if m.get("extensions"):
@@ -117,8 +121,13 @@ def _glb(stream, data, name):
     stream.write(struct.pack("<4sIII4s", b"glTF", 2, 28 + len(raw) + length, len(raw), b"JSON"))
     stream.write(raw)
     stream.write(struct.pack("<I4s", length, b"BIN\0"))
-    for array in (p, n, ids):
-        stream.write(array)
+    # Bound the scratch space even for terrain with millions of corners.
+    batch = 65536
+    for array in (p, n):
+        for i in range(0, len(array), batch):
+            stream.write(y_up(array[i : i + batch]))
+    for i in range(0, len(p), batch):
+        stream.write(np.arange(i, min(i + batch, len(p)), dtype="<u4"))
 
 
 def export_model(path, output, device):

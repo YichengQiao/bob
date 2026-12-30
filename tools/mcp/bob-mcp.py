@@ -21,6 +21,7 @@ import difflib
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -31,6 +32,7 @@ import sys
 import threading
 import time
 import zlib
+from decimal import Decimal
 from functools import reduce
 from operator import add, floordiv, mul
 from urllib.parse import urlsplit
@@ -66,7 +68,8 @@ TOOLS = [
     {
         "name": "eval",
         "description": "Run a script: warnings, then a line per part (see Check in spec). "
-        "path (.pipe) keeps the script: then send only path and edits [[old, new], ...]. "
+        "path (.pipe) keeps the script: then send only path and edits [[old, new], ...], "
+        "and get only the parts that changed (path alone: all). "
         f"out: files to write ({' '.join(MESH_EXTS)}), the last part or all with scene=true, or "
         "merge=true: a GLB of one mesh. "
         "Many models: scripts {name: script} and/or sets [{var: value}, ...] (new "
@@ -129,7 +132,7 @@ TOOLS = [
 if FBX:
     evaluation = next(tool for tool in TOOLS if tool["name"] == "eval")
     evaluation["inputSchema"]["properties"]["shapes"] = {
-        "type": "object", "description": "for .fbx: {blink: 1}"
+        "type": "object", "description": ".fbx: {blink:1}"
     }
 
 
@@ -387,6 +390,8 @@ def png_read(data):
         raise ValueError("unsupported PNG format")
     raw = zlib.decompress(b"".join(idat))
     stride = w * ch
+    if len(raw) < h * (stride + 1):
+        raise ValueError("truncated PNG data")
     low, high = (int.from_bytes(b * stride, "little") for b in (b"\x7f", b"\x80"))
     mask = low + high
     rows, prev = [], bytes(stride)
@@ -570,6 +575,13 @@ def box_size(part):
     return [b - a for a, b in zip(lo, hi)], 1e-3 * max(map(abs, lo + hi))
 
 
+def plainly(v):
+    """A value as Bob writes it: a small number without an exponent."""
+    if isinstance(v, list):
+        return "[" + ",".join(map(plainly, v)) + "]"
+    return format(Decimal(repr(v)), "f") if isinstance(v, float) else v if isinstance(v, str) else json.dumps(v, separators=(",", ":"))
+
+
 def part_line(name, part):
     """A part's checks as Bob's text report has them, in about half the tokens of the JSON."""
     part = dict(part)
@@ -581,9 +593,9 @@ def part_line(name, part):
         part["watertight"] = "ok" if part["watertight"] else "NO"
     line = name + ":"
     for k, v in part.items():
-        line += " %s=%s" % (PART_KEYS.get(k, k), v if isinstance(v, str) else json.dumps(v, separators=(",", ":")))
+        line += " %s=%s" % (PART_KEYS.get(k, k), plainly(v))
     if lo and hi:
-        line += " bbox=%s..%s" % tuple(json.dumps(v, separators=(",", ":")) for v in (lo, hi))
+        line += " bbox=%s..%s" % (plainly(lo), plainly(hi))
     return line + vary
 
 
@@ -604,6 +616,49 @@ def told(rep, name="", brief=False):
             lines.append(part_line((name + " " + k).strip() if name else "- " + k, part))
     lines += [at + l for l in rep.pop("log", ())]
     return lines + [at + "%s: %s" % (k, json.dumps(v, separators=(",", ":"))) for k, v in rep.items()]
+
+
+def in_short(v):
+    """A number of `--full` with 4 digits, as Bob's other reports have it."""
+    if isinstance(v, list):
+        return [in_short(x) for x in v]
+    if not isinstance(v, float) or abs(v) >= 1e15:
+        return v
+    if abs(v) < 1e-9:
+        return 0
+    v = float("%.*f" % (max(0, 3 - math.floor(math.log10(abs(v)))), v))
+    return int(v) if v == int(v) else v
+
+
+def compact(part):
+    """A part of `--full` with what the other reports have: 4 digits, and not what is plain."""
+    plain = {"components": 1, "genus": 0, "material": "default"}
+    if part["watertight"]:
+        plain.update(boundary_edges=0, non_manifold_edges=0)
+    return {k: in_short(v) for k, v in part.items() if k not in ("verts", "tris", "surface_area") and plain.get(k) != v}
+
+
+_checked = {}  # realpath(script): the parts, as exact as --full has them, of the last eval of that file
+
+
+def told_changes(rep, file, edits):
+    """The lines of a kept script's report. After edits, of the parts only those whose checks are not as the last eval
+    of the file had them, and those that leak. They are compared exactly: a hole that moves in a plate leaves the
+    4 digits that are shown as they were."""
+    parts, was = rep.get("parts", {}), _checked.get(file)
+    if not rep.get("ok"):
+        return told(rep)
+    _checked[file] = parts
+    if not edits or was is None:
+        was = {}
+    show = {k: compact(p) for k, p in parts.items() if p != was.get(k) or not p["watertight"]}
+    gone = fold_copies({k: compact(p) for k, p in was.items() if k not in parts})
+    lines = told(dict(rep, parts=show))
+    if gone:
+        lines.append("gone: " + ", ".join(gone))
+    if len(show) < len(parts):
+        lines.append("same checks as before: %d part%s" % (len(parts) - len(show), "s" * (len(parts) - len(show) > 1)))
+    return lines
 
 
 def get_str(args, key, required=False):
@@ -868,7 +923,8 @@ def tool_eval(args, job):
     cwd = work_dir(args)
     script = get_script(args, cwd)
     _, mode = find_bob()
-    argv = ["eval"] + shape_args(args)
+    path = get_str(args, "path")
+    argv = ["eval"] + (["--full"] if path else []) + shape_args(args)
     outs = args.get("out") or []
     if isinstance(outs, str):
         outs = [outs]
@@ -879,9 +935,17 @@ def tool_eval(args, job):
     argv += ["--" + k for k in ("scene", "merge") if args.get(k)]
     argv.append("-")
     code, out, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(120), job)
-    # The text report says the same as the JSON in about half the size; its first line has the time
-    # and its last ones the files, which are named below as the host sees them.
-    lines = [l for l in out.splitlines() if not l.startswith(("OK [", "wrote "))]
+    try:
+        rep = json.loads(out) if path else None
+    except ValueError:
+        rep = None
+    if rep:
+        file = os.path.realpath(script_path(path, cwd))
+        lines = told_changes(rep, file, args.get("edits") and args.get("script") is None)
+    else:
+        # The text report says the same as the JSON in about half the size; its first line has the time
+        # and its last ones the files, which are named below as the host sees them.
+        lines = [l for l in out.splitlines() if not l.startswith(("OK [", "wrote "))]
     msg, failed = "\n".join([l for l in [err.strip()] + lines if l]) or "(no output, exit code %d)" % code, code != 0
     if outs and not failed:
         msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, os.path.expanduser(o))) for o in outs)

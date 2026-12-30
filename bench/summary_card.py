@@ -57,6 +57,6 @@ for k, (title, bl, sc, bo, lo, hi) in enumerate(panels):
         ax.text(v * 1.25, y, fmt(v), va="center", fontsize=10, fontweight="bold" if y == 0 else "normal")
     ax.set_title(title, loc="left", fontsize=12, pad=6)
 
-fig.text(0.07, 0.20, f"Sculta 0.5.1 (formerly Forma) · Blender 4.0.2 · Bob {s['bob_binary'] / 1e6:.2f} MB, written in Rattle", fontsize=10, color="#555")
+fig.text(0.07, 0.20, f"Sculta 0.6.0 (formerly Forma) · Blender 4.0.2 · Bob {s['bob_binary'] / 1e6:.2f} MB, written in Rattle", fontsize=10, color="#555")
 out = ROOT / "results" / "figures" / "summary.png"
 fig.savefig(out, dpi=200, bbox_inches="tight", pad_inches=0.45); print(out)

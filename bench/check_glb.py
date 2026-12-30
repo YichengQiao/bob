@@ -221,6 +221,8 @@ def check(path):
                 errs.append('material %d uses %s not in extensionsUsed' % (i, e))
 
     meshes = array('meshes')
+    triangles = [0] * len(meshes)
+    triangle_lists = True
     for i, me in enumerate(meshes):
         if not isinstance(me, dict):
             errs.append('mesh %d is not an object' % i)
@@ -237,6 +239,7 @@ def check(path):
             if 'min' not in acc[pos] or 'max' not in acc[pos]:
                 errs.append('mesh %d POSITION without min/max' % i)
             nv = acc[pos].get('count', 0)
+            corners = nv
             if 'NORMAL' in attrs:
                 ni = attrs['NORMAL']
                 if not _is_int(ni) or not 0 <= ni < len(acc) or not isinstance(acc[ni], dict):
@@ -264,6 +267,12 @@ def check(path):
                         errs.append('mesh %d index out of range' % i)
                     if not _is_int(acc[ii].get('count', 0)) or acc[ii].get('count', 0) % 3:
                         errs.append('mesh %d index count not a multiple of 3' % i)
+                    corners = acc[ii].get('count', 0)
+            # Bob writes TRIANGLES. Don't report a partial total on other primitive modes.
+            if pr.get('mode', 4) != 4 or not _is_int(corners) or corners % 3:
+                triangle_lists = False
+            else:
+                triangles[i] += corners // 3
             if 'material' in pr and (not _is_int(pr['material']) or not 0 <= pr['material'] < len(mats)):
                 errs.append('mesh %d material index out of range' % i)
 
@@ -373,6 +382,9 @@ def check(path):
                     errs.append('scene root %d is also a child of node %d' % (r, parent[r]))
     notes.append('%d nodes, %d meshes, %d materials, %d accessors, %d lights, %d cameras' %
                  (len(nodes), len(meshes), len(mats), len(acc), len(lights), len(cams)))
+    if not errs and meshes and triangle_lists:
+        placed = sum(triangles[n['mesh']] for n in nodes if 'mesh' in n)
+        notes.append('triangles: %d in meshes, %d across mesh nodes' % (sum(triangles), placed))
     return errs, notes
 
 
