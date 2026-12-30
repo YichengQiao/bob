@@ -308,6 +308,14 @@ def test_edits(c, d):
     check(r["result"]["isError"] and "give more" in body(r), "edits: overlapping coordinates are ambiguous")
     r = c.call("eval", {"script": "part = box(1,1,1)", "edits": ["1,1)", "2,3)"], "cwd": d})
     check(not r["result"]["isError"] and "bbox=[-0.5,-1,-1.5]..[0.5,1,1.5]" in body(r), "edits: more context selects the intended coordinates")
+    points = "pts = [" + ", ".join("(%d,0)" % i for i in range(128)) + "]"
+    for n in (0, 64, 127):
+        point = "(%d,0)" % n
+        old = points.replace(point, "(%d,1)" % n)
+        r = c.call("eval", {"script": "w = 1\n" + points, "edits": [old, "pts = []"], "cwd": d})
+        check(r["result"]["isError"] and len(body(r)) < 256 and point in body(r)
+              and "line 2, column %d" % (points.index(point) + len(point) - 1) in body(r),
+              "edits: a short hint near the changed point %d" % n)
     for args, why in (({"path": "none.pipe"}, "no such file"), ({"path": "cup.txt", "script": text}, ".pipe"), ({}, "missing argument"),
                       ({"path": file, "scripts": {"a": text}}, "not both")):
         r = c.call("eval", dict(args, cwd=d))

@@ -694,6 +694,23 @@ def prepare_out(p, cwd, mode, exts):
     return arg
 
 
+def edit_hint(script, old):
+    """Show where the closest line differs without echoing a whole list of points."""
+    want = old.strip().split("\n", 1)[0]
+    lines = script.split("\n")
+    near = difflib.get_close_matches(want, lines, 1, 0.4)
+    if not near:
+        return ""
+    line = near[0]
+    if len(line) <= 120:
+        return "; near it: " + line
+    body = line.lstrip()
+    at = len(line) - len(body) + len(os.path.commonprefix([body, want]))
+    start = max(0, min(at - 60, len(line) - 120))
+    sample = ("..." if start else "") + line[start:start + 120] + ("..." if start + 120 < len(line) else "")
+    return "\nNear line %d, column %d\n%s" % (lines.index(line) + 1, at + 1, sample)
+
+
 def edited(script, edits):
     """The script with each [old, new] of edits done in turn. An old text that is not there just once is an
     error, so that nothing else than what was meant changes."""
@@ -707,8 +724,7 @@ def edited(script, edits):
         if at != script.rfind(e[0]):
             raise ToolError("edit %d matches at least 2 times, so nothing was changed. Please give more of the old text." % i)
         if at < 0:
-            near = difflib.get_close_matches(e[0].strip().split("\n")[0], script.split("\n"), 1, 0.4)
-            raise ToolError("edit %d: its old text is not in the script; nothing was changed%s" % (i, "; near it: " + near[0] if near else ""))
+            raise ToolError("edit %d: its old text is not in the script; nothing was changed%s" % (i, edit_hint(script, e[0])))
         script = script.replace(e[0], e[1])
     return script
 
